@@ -1,0 +1,548 @@
+openapi: 3.1.0
+
+info:
+  title: Aktenlens API
+  version: 0.1.0
+  summary: Accounts, sessions and tenants (phase 1).
+  description: |
+    Aktenlens is a multi-tenant document intelligence service. This contract
+    covers phase 1: sign-up, sign-in, sessions, roles and the members of a
+    tenant. Document endpoints come in later phases.
+
+    ## Conventions
+
+    - **JSON only.** Requests with a body must use `Content-Type: application/json`,
+      be at most 1 MiB, contain exactly one JSON value and no unknown fields.
+    - **Errors** use [RFC 9457 Problem Details](https://www.rfc-editor.org/rfc/rfc9457)
+      with the media type `application/problem+json`. The `detail` text is safe
+      to show to a user. Internal errors never include internal details.
+    - **Sessions** are an opaque token in the `aktenlens_session` cookie
+      (`HttpOnly`, `SameSite=Lax`, and `Secure` over HTTPS). The server stores
+      only a hash of the token, so logging out invalidates it on the server.
+    - **Tenants.** Every user belongs to one tenant. The tenant is always taken
+      from the session on the server, never from the request. There is no
+      tenant parameter anywhere in this API.
+    - **Cross-site writes are blocked.** `POST`, `PUT`, `PATCH` and `DELETE`
+      requests started by another website answer `403`.
+    - **Rate limits.** Sign-up and sign-in are limited per client address and
+      per e-mail address. When a limit is hit the answer is `429` with a
+      `Retry-After` header (seconds). Every attempt counts, right or wrong.
+  license:
+    name: MIT
+    identifier: MIT
+
+servers:
+  - url: https://aktenlens-api.onrender.com
+    description: Production. The free plan sleeps after 15 minutes without traffic, so the first request can take about a minute.
+  - url: http://localhost:8080
+    description: Local development.
+
+tags:
+  - name: Health
+    description: Probes for the hosting platform and for deploy checks.
+  - name: Auth
+    description: Sign-up, sign-in and sign-out.
+  - name: Account
+    description: The signed-in user.
+  - name: Tenant
+    description: People of the caller's own tenant.
+
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Liveness probe
+      description: |
+        Answers as long as the process is running. It never touches the
+        database. `version` is the commit hash of the running build, or
+        `dev` for local builds.
+      responses:
+        "200":
+          description: The process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: getReadiness
+      summary: Readiness probe
+      description: Checks that the database answers a ping (2 second timeout).
+      responses:
+        "200":
+          description: The database is reachable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+        "503":
+          description: The database is not reachable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+              example:
+                status: unavailable
+
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Create a tenant and its owner
+      description: |
+        Creates a new tenant, the first user and the `owner` membership in one
+        transaction. It does **not** sign the user in: call `login` next.
+
+        A `409` reveals that an account with this e-mail exists. That is a
+        deliberate trade-off (there is no e-mail verification yet); the
+        endpoint is rate limited to make probing slow.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: Account created.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/CrossOriginBlocked"
+        "409":
+          description: An account with this e-mail already exists.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Conflict
+                status: 409
+                detail: an account with this e-mail already exists
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Sign in
+      description: |
+        Checks the credentials and starts a session. The session token is
+        sent only in the `Set-Cookie` header.
+
+        Wrong password and unknown e-mail give the same `401` answer, with the
+        same response time, so the endpoint does not reveal which e-mails
+        have an account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "204":
+          description: Signed in. The session cookie is set.
+          headers:
+            Set-Cookie:
+              description: |
+                The session cookie, valid for 7 days:
+                `aktenlens_session=<token>; Path=/; Expires=<date>; HttpOnly; Secure; SameSite=Lax`
+              schema:
+                type: string
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Wrong e-mail or password (the same answer for both).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Unauthorized
+                status: 401
+                detail: invalid e-mail or password
+        "403":
+          $ref: "#/components/responses/CrossOriginBlocked"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Sign out
+      description: |
+        Deletes the session on the server and clears the cookie. It is
+        idempotent: without a cookie, or with a session that no longer exists,
+        it still answers `204`.
+      security:
+        - {}
+        - sessionCookie: []
+      responses:
+        "204":
+          description: Signed out. The cookie is cleared (`Max-Age=0`).
+          headers:
+            Set-Cookie:
+              description: The cleared session cookie.
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/CrossOriginBlocked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/me:
+    get:
+      tags: [Account]
+      operationId: getMe
+      summary: Who am I
+      description: Returns the signed-in user, their tenant and their role.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The signed-in account.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/members:
+    get:
+      tags: [Tenant]
+      operationId: listMembers
+      summary: List the members of my tenant
+      description: |
+        Returns the people of the caller's own tenant. Only `admin` and
+        `owner` can call it. The tenant comes from the session; any tenant
+        value in the query string or headers is ignored.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The members of the caller's tenant.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/InsufficientRole"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: aktenlens_session
+      description: Opaque session token, set by `login`.
+
+  headers:
+    NoStore:
+      description: Always `no-store`. The response is private and must not be cached.
+      schema:
+        type: string
+        const: no-store
+    RetryAfter:
+      description: Seconds to wait before trying again.
+      schema:
+        type: integer
+        minimum: 1
+
+  schemas:
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status:
+          type: string
+          const: ok
+        version:
+          type: string
+          description: Commit hash of the running build, or `dev`.
+          examples: [42b33a526a1d79a2be3ef88be730a52962a6f962]
+
+    Readiness:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+
+    Role:
+      type: string
+      description: |
+        What a member may do inside a tenant: `owner` can do everything an
+        `admin` can, and an `admin` can do everything a `member` can.
+      enum: [owner, admin, member]
+
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [tenant_name, email, password]
+      properties:
+        tenant_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Name of the company. Leading and trailing spaces are removed.
+          examples: [Acme GmbH]
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          description: Stored in lowercase, without surrounding spaces.
+          examples: [alice@example.com]
+        password:
+          type: string
+          format: password
+          minLength: 12
+          maxLength: 128
+          writeOnly: true
+          description: Counted in characters, not bytes. There are no composition rules.
+
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          examples: [alice@example.com]
+        password:
+          type: string
+          format: password
+          writeOnly: true
+
+    Account:
+      type: object
+      required: [user_id, tenant_id, email, role]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/Role"
+
+    Member:
+      type: object
+      required: [user_id, email, role, joined_at]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/Role"
+        joined_at:
+          type: string
+          format: date-time
+
+    MemberList:
+      type: object
+      required: [members]
+      properties:
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/Member"
+
+    Problem:
+      type: object
+      description: An RFC 9457 problem document.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          description: Always `about:blank`, which means "nothing beyond the HTTP status itself".
+          examples: [about:blank]
+        title:
+          type: string
+          description: The standard text of the HTTP status.
+        status:
+          type: integer
+        detail:
+          type: string
+          description: Explains this occurrence. Safe to show to a user.
+
+    ValidationProblem:
+      description: A `422` problem that lists every invalid field.
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [errors]
+          properties:
+            errors:
+              type: object
+              description: Field name to a message. Fields are `tenant_name`, `email` and `password`.
+              additionalProperties:
+                type: string
+
+  responses:
+    BadRequest:
+      description: |
+        The body cannot be read: empty, not valid JSON, a field with the wrong
+        type, an unknown field, or more than one JSON value.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: request body is not valid JSON
+
+    Unauthorized:
+      description: There is no valid session (missing, unknown, expired or signed out).
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Unauthorized
+            status: 401
+            detail: authentication required
+
+    CrossOriginBlocked:
+      description: The request was started by another website and was blocked.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Forbidden
+            status: 403
+            detail: cross-origin request blocked
+
+    InsufficientRole:
+      description: The caller's role is too low for this endpoint.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Forbidden
+            status: 403
+            detail: you do not have permission to do this
+
+    PayloadTooLarge:
+      description: The body is larger than 1 MiB.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Request Entity Too Large
+            status: 413
+            detail: request body must not exceed 1048576 bytes
+
+    UnsupportedMediaType:
+      description: The `Content-Type` is missing or is not `application/json`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Unsupported Media Type
+            status: 415
+            detail: Content-Type must be application/json
+
+    ValidationFailed:
+      description: The body is valid JSON but some fields break the rules. All invalid fields are listed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ValidationProblem"
+          example:
+            type: about:blank
+            title: Unprocessable Entity
+            status: 422
+            detail: one or more fields are invalid
+            errors:
+              email: is not a valid e-mail address
+              password: must have between 12 and 128 characters
+
+    TooManyRequests:
+      description: Too many attempts. Wait for the time in `Retry-After` and try again.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Too Many Requests
+            status: 429
+            detail: too many attempts, try again later
+
+    InternalError:
+      description: Something went wrong on the server. The details are only in the server log.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Internal Server Error
+            status: 500
+            detail: an unexpected error occurred
