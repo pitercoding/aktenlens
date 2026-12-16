@@ -12,9 +12,25 @@ sql:
         sql_package: "pgx/v5"
         # An empty result is [] instead of nil, which becomes [] (not null) in JSON.
         emit_empty_slices: true
+        # A parameter or column that can be NULL becomes a pointer (*string,
+        # *uuid.UUID): nil means NULL. Simpler than pgtype.Text and friends.
+        emit_pointers_for_null_types: true
         overrides:
           # Plain Go types instead of pgtype wrappers.
           - db_type: "uuid"
             go_type: "github.com/google/uuid.UUID"
           - db_type: "timestamptz"
             go_type: "time.Time"
+          # The same types when the value can be NULL: a pointer, nil means NULL.
+          - db_type: "uuid"
+            nullable: true
+            go_type:
+              import: "github.com/google/uuid"
+              type: "UUID"
+              pointer: true
+          - db_type: "timestamptz"
+            nullable: true
+            go_type:
+              import: "time"
+              type: "Time"
+              pointer: true

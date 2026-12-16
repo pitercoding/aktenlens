@@ -1,0 +1,62 @@
+-- The caller generates the id, because the storage key is built from it
+-- (tenant_id/id) before the row exists. The database checks that format.
+-- name: CreateDocument :one
+INSERT INTO documents (
+        id,
+        tenant_id,
+        uploaded_by,
+        filename,
+        storage_key,
+        sha256,
+        size_bytes
+    )
+VALUES (
+        sqlc.arg(id),
+        sqlc.arg(tenant_id),
+        sqlc.arg(uploaded_by),
+        sqlc.arg(filename),
+        sqlc.arg(storage_key),
+        sqlc.arg(sha256),
+        sqlc.arg(size_bytes)
+    )
+RETURNING *;
+
+-- Tenant-scoped: a document of another tenant is simply "not found".
+-- name: GetDocument :one
+SELECT *
+FROM documents
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND id = sqlc.arg(id);
+
+-- Tenant-scoped. Newest first, with "keyset" pagination: the next page starts
+-- after the (created_at, id) of the last row of the previous one. No OFFSET.
+-- Every filter is optional: a NULL parameter means "do not filter".
+-- name: ListDocuments :many
+SELECT *
+FROM documents
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND (
+        sqlc.narg(status)::text IS NULL
+        OR status = sqlc.narg(status)::text
+    )
+    AND (
+        sqlc.narg(filename_pattern)::text IS NULL
+        OR filename ILIKE sqlc.narg(filename_pattern)::text
+    )
+    AND (
+        sqlc.narg(after_created_at)::timestamptz IS NULL
+        OR (created_at, id) < (
+            sqlc.narg(after_created_at)::timestamptz,
+            sqlc.narg(after_id)::uuid
+        )
+    )
+ORDER BY created_at DESC,
+    id DESC
+LIMIT sqlc.arg(row_limit);
+
+-- Tenant-scoped. Returns the storage key so the caller can delete the file.
+-- name: DeleteDocument :one
+DELETE FROM documents
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND id = sqlc.arg(id)
+RETURNING storage_key;
