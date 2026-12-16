@@ -10,6 +10,27 @@ import (
 	"github.com/google/uuid"
 )
 
+type AuditLog struct {
+	ID        int64
+	TenantID  uuid.UUID
+	UserID    *uuid.UUID
+	Action    string
+	TargetID  *uuid.UUID
+	CreatedAt time.Time
+}
+
+type Document struct {
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	UploadedBy uuid.UUID
+	Filename   string
+	StorageKey string
+	Sha256     []byte
+	SizeBytes  int64
+	Status     string
+	CreatedAt  time.Time
+}
+
 type Membership struct {
 	UserID    uuid.UUID
 	TenantID  uuid.UUID
