@@ -36,6 +36,10 @@ services:
       # The local Compose stack is plain HTTP (no HTTPS), and browsers do not
       # keep a Secure cookie there. In production this stays unset (= true).
       COOKIE_SECURE: "false"
+      # Development only: files live inside the container and vanish when it
+      # is recreated. Production will use Cloudflare R2.
+      STORAGE_DRIVER: local
+      STORAGE_DIR: /tmp/uploads
     ports:
       # Bound to 127.0.0.1 so only this machine can reach the API.
       - "127.0.0.1:8080:8080"

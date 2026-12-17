@@ -6,13 +6,14 @@ info:
   summary: Accounts, sessions and tenants (phase 1).
   description: |
     Aktenlens is a multi-tenant document intelligence service. This contract
-    covers phase 1: sign-up, sign-in, sessions, roles and the members of a
-    tenant. Document endpoints come in later phases.
+    covers sign-up, sign-in, sessions, roles, the members of a tenant and
+    the upload of documents. The other document endpoints come in later phases.
 
     ## Conventions
 
-    - **JSON only.** Requests with a body must use `Content-Type: application/json`,
-      be at most 1 MiB, contain exactly one JSON value and no unknown fields.
+    - **JSON only**, except the document upload. Requests with a body must use
+      `Content-Type: application/json`, be at most 1 MiB, contain exactly one
+      JSON value and no unknown fields. The upload uses `multipart/form-data`.
     - **Errors** use [RFC 9457 Problem Details](https://www.rfc-editor.org/rfc/rfc9457)
       with the media type `application/problem+json`. The `detail` text is safe
       to show to a user. Internal errors never include internal details.
@@ -46,6 +47,10 @@ tags:
     description: The signed-in user.
   - name: Tenant
     description: People of the caller's own tenant.
+  - name: Documents
+    description: |
+      PDF files of the caller's own tenant. These endpoints exist only when the
+      server has file storage configured; otherwise they answer `404`.
 
 paths:
   /healthz:
@@ -271,6 +276,111 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/documents:
+    post:
+      tags: [Documents]
+      operationId: uploadDocument
+      summary: Upload a PDF
+      description: |
+        Stores one PDF for the caller's tenant. Send a `multipart/form-data`
+        body with the file in the field `file`. Only the first part named
+        `file` is used; other fields are ignored. The file must be a PDF (the
+        content is checked, not the file name) of at most 10 MiB (10485760
+        bytes). The same file (same content) cannot be uploaded twice in one
+        tenant. The tenant and the uploader come from the session.
+
+        The answer is `202 Accepted`: the file is stored and will be analyzed
+        in a later step, so `status` starts as `uploaded`.
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: The PDF file.
+      responses:
+        "202":
+          description: The file was stored.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "400":
+          description: |
+            The form cannot be used: it is not valid multipart, it has no file
+            in the field `file`, it has too many fields, or the upload was cut off.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Bad Request
+                status: 400
+                detail: the form must have a file in the field "file"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CrossOriginBlocked"
+        "409":
+          description: The same file (same content) was already uploaded in this tenant.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Conflict
+                status: 409
+                detail: this file was already uploaded
+        "413":
+          description: The file is larger than 10 MiB (or the whole request is too large).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Request Entity Too Large
+                status: 413
+                detail: the file must not exceed 10485760 bytes
+        "415":
+          description: The request is not `multipart/form-data`, or the file is not a PDF.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Unsupported Media Type
+                status: 415
+                detail: the file must be a PDF
+        "422":
+          description: The file is empty.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ValidationProblem"
+              example:
+                type: about:blank
+                title: Unprocessable Entity
+                status: 422
+                detail: one or more fields are invalid
+                errors:
+                  file: must not be empty
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -429,6 +539,38 @@ components:
               description: Field name to a message. Fields are `tenant_name`, `email` and `password`.
               additionalProperties:
                 type: string
+
+    Document:
+      type: object
+      required: [id, filename, size_bytes, sha256, status, uploaded_by, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+          description: The name sent by the client, cleaned (no folders, no control characters) and at most 255 characters.
+          examples: [invoice.pdf]
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 10485760
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the file content, in lowercase hex.
+        status:
+          type: string
+          enum: [uploaded, text_extracted, analyzed, ready, failed]
+          description: Where the document is in the processing pipeline. A new upload is `uploaded`.
+        uploaded_by:
+          type: string
+          format: uuid
+          description: The user who uploaded the file.
+        created_at:
+          type: string
+          format: date-time
 
   responses:
     BadRequest:

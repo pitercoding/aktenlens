@@ -41,6 +41,16 @@ func TestLoadConfig(t *testing.T) {
 			SecureCookies:  true,
 			TrustedOrigins: []string{"https://app.example.com", "http://localhost:3000"},
 		}},
+		// Storage: off unless asked for.
+		{"local storage", map[string]string{"STORAGE_DRIVER": "local", "STORAGE_DIR": "./data/uploads"}, config{
+			SecureCookies: true, StorageDriver: "local", StorageDir: "./data/uploads",
+		}},
+		{"storage driver ignores case and spaces", map[string]string{"STORAGE_DRIVER": " LOCAL ", "STORAGE_DIR": "/tmp/up"}, config{
+			SecureCookies: true, StorageDriver: "local", StorageDir: "/tmp/up",
+		}},
+		{"a folder without a driver keeps storage off", map[string]string{"STORAGE_DIR": "/tmp/up"}, config{
+			SecureCookies: true, StorageDir: "/tmp/up",
+		}},
 	}
 
 	for _, tc := range cases {
@@ -72,6 +82,10 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"proxies: not a number", "TRUSTED_PROXY_HOPS", "abc"},
 		{"proxies: decimal", "TRUSTED_PROXY_HOPS", "1.5"},
 		{"proxies: too many", "TRUSTED_PROXY_HOPS", "11"},
+
+		// r2 is planned, but not implemented yet: it must fail loudly.
+		{"storage driver: r2 is not available yet", "STORAGE_DRIVER", "r2"},
+		{"storage driver: typo", "STORAGE_DRIVER", "lokal"},
 	}
 
 	for _, tc := range cases {
@@ -85,5 +99,18 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 				t.Fatalf("the error should name %s, got %q", tc.variable, err)
 			}
 		})
+	}
+}
+
+// The local driver needs a folder; without one the API must refuse to start
+// instead of writing files to a place nobody chose.
+func TestLoadConfigLocalStorageNeedsAFolder(t *testing.T) {
+	_, err := loadConfig(fakeEnv(map[string]string{"STORAGE_DRIVER": "local"}))
+
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "STORAGE_DIR") {
+		t.Fatalf("the error should name STORAGE_DIR, got %q", err)
 	}
 }

@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +13,7 @@ import (
 
 	"github.com/pitercoding/aktenlens/backend/internal/auth"
 	"github.com/pitercoding/aktenlens/backend/internal/platform/testdb"
+	"github.com/pitercoding/aktenlens/backend/internal/storage"
 )
 
 const (
@@ -62,7 +67,7 @@ func requireStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) {
 func TestNewHandlerFullFlow(t *testing.T) {
 	pool := testdb.NewPool(t)
 
-	h, err := newHandler(config{SecureCookies: true}, pool, "test-version")
+	h, err := newHandler(config{SecureCookies: true}, pool, nil, "test-version")
 	if err != nil {
 		t.Fatalf("assemble the API: %v", err)
 	}
@@ -133,7 +138,7 @@ func TestNewHandlerTrustedOrigins(t *testing.T) {
 	const frontend = "https://app.aktenlens.example"
 
 	t.Run("a trusted frontend on another origin may register", func(t *testing.T) {
-		h, err := newHandler(config{SecureCookies: true, TrustedOrigins: []string{frontend}}, testdb.NewPool(t), "test")
+		h, err := newHandler(config{SecureCookies: true, TrustedOrigins: []string{frontend}}, testdb.NewPool(t), nil, "test")
 		if err != nil {
 			t.Fatalf("assemble the API: %v", err)
 		}
@@ -150,9 +155,133 @@ func TestNewHandlerTrustedOrigins(t *testing.T) {
 
 	t.Run("an invalid trusted origin stops the API at startup", func(t *testing.T) {
 		// The pool is not used before the origin is validated.
-		_, err := newHandler(config{TrustedOrigins: []string{"https://app.example.com/path"}}, nil, "test")
+		_, err := newHandler(config{TrustedOrigins: []string{"https://app.example.com/path"}}, nil, nil, "test")
 
 		if err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+}
+
+// registerAndLogin creates the test account and returns its session token.
+func registerAndLogin(t *testing.T, h http.Handler) string {
+	t.Helper()
+
+	requireStatus(t, send(h, http.MethodPost, "/api/v1/auth/register", registerBody, "", nil), http.StatusCreated)
+
+	return sessionToken(t, send(h, http.MethodPost, "/api/v1/auth/login", loginBody, "", nil))
+}
+
+// countingStorage counts successful Put calls, so a test can tell whether a
+// file was stored. The embedded Storage does the real work.
+type countingStorage struct {
+	storage.Storage
+	puts int
+}
+
+func (c *countingStorage) Put(ctx context.Context, key string, r io.Reader, size int64) error {
+	if err := c.Storage.Put(ctx, key, r, size); err != nil {
+		return err
+	}
+	c.puts++
+
+	return nil
+}
+
+// uploadPDF sends a multipart upload with a minimal PDF in the "file" field.
+func uploadPDF(h http.Handler, token string, headers map[string]string) *httptest.ResponseRecorder {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	part, _ := w.CreateFormFile("file", "invoice.pdf")
+	_, _ = part.Write([]byte("%PDF-1.7\n%fake but valid start\n"))
+	_ = w.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/documents", &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("Cookie", auth.SessionCookieName+"="+token)
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	return rec
+}
+
+func TestNewHandlerDocuments(t *testing.T) {
+	t.Run("without storage the document routes do not exist", func(t *testing.T) {
+		h, err := newHandler(config{SecureCookies: true}, testdb.NewPool(t), nil, "test")
+		if err != nil {
+			t.Fatalf("assemble the API: %v", err)
+		}
+
+		requireStatus(t, uploadPDF(h, "any-token", nil), http.StatusNotFound)
+	})
+
+	t.Run("with storage a signed-in user can upload a PDF", func(t *testing.T) {
+		mem := &countingStorage{Storage: storage.NewMemory()}
+		h, err := newHandler(config{SecureCookies: true}, testdb.NewPool(t), mem, "test")
+		if err != nil {
+			t.Fatalf("assemble the API: %v", err)
+		}
+
+		token := registerAndLogin(t, h)
+
+		requireStatus(t, uploadPDF(h, token, nil), http.StatusAccepted)
+		if mem.puts != 1 {
+			t.Fatalf("expected 1 stored file, got %d", mem.puts)
+		}
+
+		// The upload endpoint is behind login.
+		requireStatus(t, uploadPDF(h, "", nil), http.StatusUnauthorized)
+	})
+
+	t.Run("the CSRF protection also covers uploads", func(t *testing.T) {
+		mem := &countingStorage{Storage: storage.NewMemory()}
+		h, err := newHandler(config{SecureCookies: true}, testdb.NewPool(t), mem, "test")
+		if err != nil {
+			t.Fatalf("assemble the API: %v", err)
+		}
+
+		token := registerAndLogin(t, h)
+
+		cross := map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}
+		requireStatus(t, uploadPDF(h, token, cross), http.StatusForbidden)
+		if mem.puts != 0 {
+			t.Fatalf("a blocked upload must not store anything, got %d files", mem.puts)
+		}
+	})
+}
+
+func TestOpenStorage(t *testing.T) {
+	t.Run("documents disabled gives no storage", func(t *testing.T) {
+		st, closeStorage, err := openStorage(config{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer closeStorage()
+
+		// A plain == nil check: a nil *Local wrapped in the interface would fail it.
+		if st != nil {
+			t.Fatalf("expected a nil storage, got %T", st)
+		}
+	})
+
+	t.Run("local gives a working storage", func(t *testing.T) {
+		st, closeStorage, err := openStorage(config{StorageDriver: "local", StorageDir: t.TempDir()})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer closeStorage()
+
+		if st == nil {
+			t.Fatal("expected a storage")
+		}
+	})
+
+	t.Run("an unknown driver is an error", func(t *testing.T) {
+		if _, _, err := openStorage(config{StorageDriver: "tape"}); err == nil {
 			t.Fatal("expected an error")
 		}
 	})

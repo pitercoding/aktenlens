@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -24,6 +25,13 @@ type config struct {
 	// TrustedOrigins are other origins (for example a frontend on another
 	// domain) allowed to call state-changing endpoints (see platform.CSRFProtection).
 	TrustedOrigins []string
+
+	// StorageDriver says where uploaded files live: "" (documents disabled)
+	// or "local" (a folder on disk). "r2" arrives with the Cloudflare PR.
+	StorageDriver string
+
+	// StorageDir is the folder used by the "local" driver.
+	StorageDir string
 }
 
 // loadConfig reads and validates the settings. getenv is os.Getenv in
@@ -44,6 +52,15 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 
 	cfg.TrustedOrigins = parseList(getenv("TRUSTED_ORIGINS"))
+
+	if cfg.StorageDriver, err = parseStorageDriver(getenv("STORAGE_DRIVER")); err != nil {
+		return config{}, fmt.Errorf("STORAGE_DRIVER: %w", err)
+	}
+
+	cfg.StorageDir = strings.TrimSpace(getenv("STORAGE_DIR"))
+	if cfg.StorageDriver == "local" && cfg.StorageDir == "" {
+		return config{}, errors.New("STORAGE_DIR: is required when STORAGE_DRIVER=local")
+	}
 
 	return cfg, nil
 }
@@ -90,4 +107,18 @@ func parseList(value string) []string {
 	}
 
 	return items
+}
+
+// parseStorageDriver accepts "" (documents disabled) or "local", any case.
+// Anything else, including the not yet available "r2", is an error: a typo
+// must not silently turn the feature off.
+func parseStorageDriver(value string) (string, error) {
+	driver := strings.ToLower(strings.TrimSpace(value))
+
+	switch driver {
+	case "", "local":
+		return driver, nil
+	default:
+		return "", fmt.Errorf("unknown driver %q (use \"local\", or leave empty to disable documents)", value)
+	}
 }
