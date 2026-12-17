@@ -1,0 +1,212 @@
+package document
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/pitercoding/aktenlens/backend/internal/auth"
+	"github.com/pitercoding/aktenlens/backend/internal/platform"
+)
+
+const (
+	// maxRequestBytes is the most we read from one upload request: the file
+	// plus 1 MiB for the multipart boundaries and the other fields. The exact
+	// 10 MiB limit of the file itself is checked by Spool.
+	maxRequestBytes = MaxFileSize + 1<<20
+
+	// maxFormParts stops a request with thousands of tiny fields from keeping
+	// us busy while we look for the file.
+	maxFormParts = 20
+
+	// uploadTimeout is how long a client has to send the file. The server-wide
+	// limits (15 s to read, 30 s to answer) are too short for 10 MiB on a slow
+	// connection.
+	uploadTimeout = 2 * time.Minute
+
+	// fileField is the name of the form field that holds the file.
+	fileField = "file"
+)
+
+var errTooManyParts = errors.New("document: too many form fields")
+
+// uploader is the part of Service the handler needs.
+type uploader interface {
+	Upload(ctx context.Context, in UploadInput) (Document, error)
+}
+
+// authenticator is what RequireAuth needs. *auth.Service satisfies it.
+type authenticator interface {
+	Authenticate(ctx context.Context, token string) (auth.Account, error)
+}
+
+// Handler serves the document endpoints.
+type Handler struct {
+	authn  authenticator
+	upload uploader
+}
+
+func NewHandler(authn authenticator, upload uploader) *Handler {
+	return &Handler{authn: authn, upload: upload}
+}
+
+// RegisterRoutes attaches the document routes to mux. Every route needs a
+// session. Any member may upload.
+func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+	signedIn := func(next http.HandlerFunc) http.Handler {
+		return auth.RequireAuth(h.authn)(next)
+	}
+
+	mux.Handle("POST /api/v1/documents", signedIn(h.handleUpload))
+}
+
+// documentResponse is what the API shows about a document. There is no storage
+// key and no tenant: the first is internal, the second is the caller's own.
+type documentResponse struct {
+	ID         uuid.UUID `json:"id"`
+	Filename   string    `json:"filename"`
+	SizeBytes  int64     `json:"size_bytes"`
+	SHA256     string    `json:"sha256"`
+	Status     string    `json:"status"`
+	UploadedBy uuid.UUID `json:"uploaded_by"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+func toResponse(d Document) documentResponse {
+	return documentResponse{
+		ID:         d.ID,
+		Filename:   d.Filename,
+		SizeBytes:  d.SizeBytes,
+		SHA256:     hex.EncodeToString(d.SHA256),
+		Status:     d.Status,
+		UploadedBy: d.UploadedBy,
+		CreatedAt:  d.CreatedAt,
+	}
+}
+
+// handleUpload receives one PDF in a multipart form (field "file") and answers
+// 202 Accepted: the document is saved, and later phases process it.
+func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
+	account, ok := auth.AccountFrom(r.Context())
+	if !ok {
+		// Cannot happen behind RequireAuth: fail closed.
+		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	extendDeadlines(w)
+
+	// Never read more than the limit, whatever the client sends.
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+
+	// MultipartReader streams the body: the file is never held in memory.
+	reader, err := r.MultipartReader()
+	if err != nil {
+		platform.WriteProblem(w, http.StatusUnsupportedMediaType, "Content-Type must be multipart/form-data")
+
+		return
+	}
+
+	part, err := nextFilePart(reader)
+	if err != nil {
+		writeFormError(w, err)
+
+		return
+	}
+
+	doc, err := h.upload.Upload(r.Context(), UploadInput{
+		// Who and where come from the session. Never from the form.
+		TenantID: account.TenantID,
+		UserID:   account.UserID,
+		Filename: part.FileName(),
+		Content:  part,
+	})
+	if err != nil {
+		writeUploadError(w, err)
+
+		return
+	}
+
+	platform.WriteJSON(w, http.StatusAccepted, toResponse(doc))
+}
+
+// extendDeadlines gives this request more time than the server-wide limits.
+// The write deadline must grow too: it counts from the start of the request,
+// so a slow upload would otherwise leave no time to answer.
+func extendDeadlines(w http.ResponseWriter) {
+	rc := http.NewResponseController(w)
+
+	// ErrNotSupported happens with test recorders. A real server supports it.
+	if err := rc.SetReadDeadline(time.Now().Add(uploadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		log.Printf("document: could not extend the read deadline: %v", err)
+	}
+	if err := rc.SetWriteDeadline(time.Now().Add(uploadTimeout + 30*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		log.Printf("document: could not extend the write deadline: %v", err)
+	}
+}
+
+// nextFilePart skips the other fields (their content is discarded) and returns
+// the first part that is a file named "file". Only that part is used.
+func nextFilePart(reader *multipart.Reader) (*multipart.Part, error) {
+	for range maxFormParts {
+		part, err := reader.NextPart()
+		if err != nil {
+			return nil, err // io.EOF here means there was no file
+		}
+
+		// A form that was sent with no file chosen has an empty file name.
+		if part.FormName() == fileField && part.FileName() != "" {
+			return part, nil
+		}
+	}
+
+	return nil, errTooManyParts
+}
+
+// writeFormError answers for a problem found while looking for the file.
+func writeFormError(w http.ResponseWriter, err error) {
+	var tooBig *http.MaxBytesError
+
+	switch {
+	case errors.As(err, &tooBig):
+		platform.WriteProblem(w, http.StatusRequestEntityTooLarge, "the request is too large")
+	case errors.Is(err, io.EOF):
+		platform.WriteProblem(w, http.StatusBadRequest, `the form must have a file in the field "file"`)
+	case errors.Is(err, errTooManyParts):
+		platform.WriteProblem(w, http.StatusBadRequest, "the form has too many fields")
+	default:
+		platform.WriteProblem(w, http.StatusBadRequest, "the multipart body is not valid")
+	}
+}
+
+// writeUploadError turns what Upload returned into an HTTP answer. Internal
+// errors are logged and never shown.
+func writeUploadError(w http.ResponseWriter, err error) {
+	var tooBig *http.MaxBytesError
+
+	switch {
+	case errors.Is(err, ErrDuplicate):
+		platform.WriteProblem(w, http.StatusConflict, "this file was already uploaded")
+	case errors.Is(err, ErrNotPDF):
+		platform.WriteProblem(w, http.StatusUnsupportedMediaType, "the file must be a PDF")
+	case errors.Is(err, ErrTooLarge), errors.As(err, &tooBig):
+		platform.WriteProblem(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("the file must not exceed %d bytes", MaxFileSize))
+	case errors.Is(err, ErrEmptyFile):
+		platform.WriteValidationProblem(w, map[string]string{"file": "must not be empty"})
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		platform.WriteProblem(w, http.StatusBadRequest, "the upload was cut off")
+	default:
+		log.Printf("document: upload failed: %v", err)
+		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+	}
+}

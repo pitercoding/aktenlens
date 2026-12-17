@@ -128,7 +128,9 @@ func discardErr(f *os.File) error {
 	name := f.Name()
 	closeErr := f.Close()
 
-	if err := os.Remove(name); err != nil {
+	// The path is the name of a temporary file that this package created in a
+	// folder we chose. The user only controls the content, never the path.
+	if err := os.Remove(name); err != nil { //nolint:gosec // G703: see above
 		return err
 	}
 
