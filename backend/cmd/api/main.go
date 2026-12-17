@@ -48,7 +48,13 @@ func run() error {
 	// use the database.
 	defer pool.Close()
 
-	handler, err := newHandler(cfg, pool, version)
+	st, closeStorage, err := openStorage(cfg)
+	if err != nil {
+		return err
+	}
+	defer closeStorage()
+
+	handler, err := newHandler(cfg, pool, st, version)
 	if err != nil {
 		return err
 	}

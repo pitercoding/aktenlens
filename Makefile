@@ -7,7 +7,7 @@ SHELL := bash
 # Export only what the API and goose read from .env. A bare 'export' would
 # export everything. A variable that is not in .env is exported as an empty
 # string, which the API treats as "use the default".
-export DATABASE_URL COOKIE_SECURE TRUSTED_ORIGINS TRUSTED_PROXY_HOPS
+export DATABASE_URL COOKIE_SECURE TRUSTED_ORIGINS TRUSTED_PROXY_HOPS STORAGE_DRIVER STORAGE_DIR
 
 
 APP_NAME := aktenlens-api
