@@ -7,7 +7,7 @@ info:
   description: |
     Aktenlens is a multi-tenant document intelligence service. This contract
     covers sign-up, sign-in, sessions, roles, the members of a tenant and
-    uploading, reading, listing and deleting documents. Downloading comes in a later phase.
+    uploading, reading, listing, downloading and deleting documents.
 
     ## Conventions
 
@@ -544,6 +544,70 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/documents/{id}/download:
+    get:
+      tags: [Documents]
+      operationId: getDocumentDownload
+      summary: Get a download link
+      description: |
+        Returns a short-lived link to the file of a document of the caller's
+        tenant. Every member of the tenant can call it. The file does not pass
+        through this server: open `url` in a browser (or any HTTP client) to
+        download it as an attachment. The link needs no cookie and stops working
+        at `expires_at` (a couple of minutes), so ask for a new one when needed
+        and never store or share it.
+
+        Only servers that keep files in Cloudflare R2 can give links. With the
+        local development storage this answers `501`.
+
+        A document that does not exist, one that belongs to another tenant and
+        an `id` that is not a UUID all answer the same `404`.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The link.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadLink"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: There is no such document in the caller's tenant.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Not Found
+                status: 404
+                detail: document not found
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          description: This server's storage cannot give out download links.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Not Implemented
+                status: 501
+                detail: downloads are not available on this server
+
 components:
   securitySchemes:
     sessionCookie:
@@ -707,6 +771,18 @@ components:
       type: string
       enum: [uploaded, text_extracted, analyzed, ready, failed]
       description: Where the document is in the processing pipeline. A new upload is `uploaded`.
+
+    DownloadLink:
+      type: object
+      required: [url, expires_at]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: Signed link to the file. It needs no cookie. Treat it like a password until it expires.
+        expires_at:
+          type: string
+          format: date-time
 
     DocumentList:
       type: object

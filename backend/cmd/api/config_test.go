@@ -48,6 +48,22 @@ func TestLoadConfig(t *testing.T) {
 		{"storage driver ignores case and spaces", map[string]string{"STORAGE_DRIVER": " LOCAL ", "STORAGE_DIR": "/tmp/up"}, config{
 			SecureCookies: true, StorageDriver: "local", StorageDir: "/tmp/up",
 		}},
+		{"r2 storage", map[string]string{
+			"STORAGE_DRIVER": "r2", "R2_ENDPOINT": "https://abc.eu.r2.cloudflarestorage.com", "R2_BUCKET": "docs",
+			"R2_ACCESS_KEY_ID": "key", "R2_SECRET_ACCESS_KEY": "secret",
+		}, config{
+			SecureCookies: true, StorageDriver: "r2",
+			R2Endpoint: "https://abc.eu.r2.cloudflarestorage.com", R2Bucket: "docs",
+			R2AccessKeyID: "key", R2SecretAccessKey: "secret",
+		}},
+		{"r2 values are trimmed", map[string]string{
+			"STORAGE_DRIVER": "R2", "R2_ENDPOINT": " https://abc.eu.r2.cloudflarestorage.com ", "R2_BUCKET": " docs ",
+			"R2_ACCESS_KEY_ID": " key ", "R2_SECRET_ACCESS_KEY": " secret ",
+		}, config{
+			SecureCookies: true, StorageDriver: "r2",
+			R2Endpoint: "https://abc.eu.r2.cloudflarestorage.com", R2Bucket: "docs",
+			R2AccessKeyID: "key", R2SecretAccessKey: "secret",
+		}},
 		{"a folder without a driver keeps storage off", map[string]string{"STORAGE_DIR": "/tmp/up"}, config{
 			SecureCookies: true, StorageDir: "/tmp/up",
 		}},
@@ -83,8 +99,6 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"proxies: decimal", "TRUSTED_PROXY_HOPS", "1.5"},
 		{"proxies: too many", "TRUSTED_PROXY_HOPS", "11"},
 
-		// r2 is planned, but not implemented yet: it must fail loudly.
-		{"storage driver: r2 is not available yet", "STORAGE_DRIVER", "r2"},
 		{"storage driver: typo", "STORAGE_DRIVER", "lokal"},
 	}
 
@@ -112,5 +126,50 @@ func TestLoadConfigLocalStorageNeedsAFolder(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "STORAGE_DIR") {
 		t.Fatalf("the error should name STORAGE_DIR, got %q", err)
+	}
+}
+
+// The r2 driver needs all four settings; each missing one must be named, so the
+// operator knows what to add on the host.
+func TestLoadConfigR2NeedsItsSettings(t *testing.T) {
+	full := map[string]string{
+		"STORAGE_DRIVER":       "r2",
+		"R2_ENDPOINT":          "https://abc.eu.r2.cloudflarestorage.com",
+		"R2_BUCKET":            "docs",
+		"R2_ACCESS_KEY_ID":     "key",
+		"R2_SECRET_ACCESS_KEY": "secret",
+	}
+
+	for _, missing := range []string{"R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"} {
+		t.Run(missing, func(t *testing.T) {
+			env := map[string]string{}
+			for k, v := range full {
+				env[k] = v
+			}
+			env[missing] = "  "
+
+			_, err := loadConfig(fakeEnv(env))
+
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if !strings.Contains(err.Error(), missing) {
+				t.Fatalf("the error should name %s, got %q", missing, err)
+			}
+		})
+	}
+}
+
+// A wrong error message must never carry the secret: errors go to the logs.
+func TestLoadConfigErrorsDoNotLeakTheR2Secret(t *testing.T) {
+	_, err := loadConfig(fakeEnv(map[string]string{
+		"STORAGE_DRIVER": "r2", "R2_SECRET_ACCESS_KEY": "super-secret-value",
+	}))
+
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if strings.Contains(err.Error(), "super-secret-value") {
+		t.Fatalf("the error leaks the secret: %q", err)
 	}
 }

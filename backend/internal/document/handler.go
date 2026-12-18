@@ -46,6 +46,7 @@ type documentService interface {
 	Get(ctx context.Context, tenantID, id uuid.UUID) (Document, error)
 	List(ctx context.Context, in ListInput) (Page, error)
 	Delete(ctx context.Context, in DeleteInput) error
+	DownloadURL(ctx context.Context, tenantID, id uuid.UUID) (Download, error)
 }
 
 // authenticator is what RequireAuth needs. *auth.Service satisfies it.
@@ -74,6 +75,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/documents", signedIn(h.handleList))
 	mux.Handle("GET /api/v1/documents/{id}", signedIn(h.handleGet))
 	mux.Handle("DELETE /api/v1/documents/{id}", signedIn(h.handleDelete))
+	mux.Handle("GET /api/v1/documents/{id}/download", signedIn(h.handleDownload))
 }
 
 // documentResponse is what the API shows about a document. There is no storage
@@ -181,6 +183,47 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	platform.WriteJSON(w, http.StatusOK, toResponse(doc))
+}
+
+// downloadResponse is a temporary link to the file. Browsers open it to
+// download: it does not need the session cookie.
+type downloadResponse struct {
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// handleDownload answers with a short-lived link to the file. As in handleGet,
+// a document of another tenant, an unknown id and a bad id are the same 404.
+func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
+	account, ok := auth.AccountFrom(r.Context())
+	if !ok {
+		// Cannot happen behind RequireAuth: fail closed.
+		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+
+		return
+	}
+
+	// The tenant comes from the session, never from the request.
+	download, err := h.docs.DownloadURL(r.Context(), account.TenantID, id)
+
+	switch {
+	case err == nil:
+		platform.WriteJSON(w, http.StatusOK, downloadResponse(download))
+	case errors.Is(err, ErrNotFound):
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+	case errors.Is(err, ErrDownloadUnsupported):
+		platform.WriteProblem(w, http.StatusNotImplemented, "downloads are not available on this server")
+	default:
+		log.Printf("document: download link failed: %v", err)
+		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+	}
 }
 
 // handleDelete removes a document. It answers 204 with no body. As in handleGet,
