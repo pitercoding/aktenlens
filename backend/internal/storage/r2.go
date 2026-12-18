@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/url"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -146,6 +148,34 @@ func (r *R2) Delete(ctx context.Context, key string) error {
 	}
 
 	return nil
+}
+
+// maxPresignTTL is the longest an S3 signed link can live (7 days).
+const maxPresignTTL = 7 * 24 * time.Hour
+
+// PresignGet returns a signed link to download key for ttl. The file name is
+// only a suggestion for the browser: it is not part of the key.
+func (r *R2) PresignGet(ctx context.Context, key, filename string, ttl time.Duration) (string, error) {
+	if err := ValidateKey(key); err != nil {
+		return "", err
+	}
+	if ttl <= 0 || ttl > maxPresignTTL {
+		return "", errors.New("storage: the link lifetime must be between 0 and 7 days")
+	}
+
+	// These two answer headers are part of the signature, so the client cannot
+	// change them. "attachment" makes the browser download the file instead of
+	// opening it on the storage domain.
+	params := url.Values{}
+	params.Set("response-content-type", "application/pdf")
+	params.Set("response-content-disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+
+	link, err := r.client.PresignedGetObject(ctx, r.bucket, key, ttl, params)
+	if err != nil {
+		return "", fmt.Errorf("storage: presign: %w", err)
+	}
+
+	return link.String(), nil
 }
 
 func isNoSuchKey(err error) bool {
