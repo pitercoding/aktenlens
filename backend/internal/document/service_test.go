@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -390,6 +392,222 @@ func TestGet(t *testing.T) {
 
 		if !errors.Is(err, document.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+}
+
+// uploadN uploads n different PDFs named doc-00.pdf, doc-01.pdf, ... in this
+// order, so the last one is the newest.
+func (w world) uploadN(t *testing.T, n int) []document.Document {
+	t.Helper()
+
+	docs := make([]document.Document, 0, n)
+	for i := range n {
+		d, err := w.upload(pdf(fmt.Sprint(i)), fmt.Sprintf("doc-%02d.pdf", i))
+		if err != nil {
+			t.Fatalf("upload %d: %v", i, err)
+		}
+		docs = append(docs, d)
+	}
+
+	return docs
+}
+
+func filenames(docs []document.Document) []string {
+	names := make([]string, 0, len(docs))
+	for _, d := range docs {
+		names = append(names, d.Filename)
+	}
+
+	return names
+}
+
+func TestList(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("newest first, and the cursor walks to the end", func(t *testing.T) {
+		w := newWorld(t)
+		w.uploadN(t, 5)
+
+		var (
+			got   []string
+			after *document.Cursor
+			pages int
+		)
+		for {
+			page, err := w.svc.List(ctx, document.ListInput{TenantID: w.tenantID, Limit: 2, After: after})
+			if err != nil {
+				t.Fatalf("list: %v", err)
+			}
+			pages++
+			got = append(got, filenames(page.Documents)...)
+
+			if page.Next == nil {
+				break
+			}
+			after = page.Next
+
+			if pages > 10 {
+				t.Fatal("the cursor never ends")
+			}
+		}
+
+		want := []string{"doc-04.pdf", "doc-03.pdf", "doc-02.pdf", "doc-01.pdf", "doc-00.pdf"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("expected %v, got %v", want, got)
+		}
+		if pages != 3 {
+			t.Fatalf("expected 3 pages (2+2+1), got %d", pages)
+		}
+	})
+
+	t.Run("a full last page has no next cursor", func(t *testing.T) {
+		w := newWorld(t)
+		w.uploadN(t, 2)
+
+		page, err := w.svc.List(ctx, document.ListInput{TenantID: w.tenantID, Limit: 2})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+
+		if len(page.Documents) != 2 || page.Next != nil {
+			t.Fatalf("expected 2 documents and no cursor, got %d and %v", len(page.Documents), page.Next)
+		}
+	})
+
+	t.Run("an empty list is empty, not nil", func(t *testing.T) {
+		w := newWorld(t)
+
+		page, err := w.svc.List(ctx, document.ListInput{TenantID: w.tenantID})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+
+		if page.Documents == nil || len(page.Documents) != 0 || page.Next != nil {
+			t.Fatalf("expected an empty, non-nil list, got %+v", page)
+		}
+	})
+
+	t.Run("the default page size is 20", func(t *testing.T) {
+		w := newWorld(t)
+		w.uploadN(t, document.DefaultPageSize+1)
+
+		page, err := w.svc.List(ctx, document.ListInput{TenantID: w.tenantID})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+
+		if len(page.Documents) != document.DefaultPageSize || page.Next == nil {
+			t.Fatalf("expected %d documents and a cursor, got %d and %v",
+				document.DefaultPageSize, len(page.Documents), page.Next)
+		}
+	})
+
+	t.Run("another tenant sees nothing", func(t *testing.T) {
+		w := newWorld(t)
+		w.uploadN(t, 3)
+		other, err := store.New(w.pool).CreateTenant(ctx, "Other GmbH")
+		if err != nil {
+			t.Fatalf("create tenant: %v", err)
+		}
+
+		page, err := w.svc.List(ctx, document.ListInput{TenantID: other.ID})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+
+		if len(page.Documents) != 0 {
+			t.Fatalf("expected nothing, got %v", filenames(page.Documents))
+		}
+	})
+
+	t.Run("filters by status", func(t *testing.T) {
+		w := newWorld(t)
+		docs := w.uploadN(t, 3)
+		if _, err := w.pool.Exec(ctx, "UPDATE documents SET status = 'ready' WHERE id = $1", docs[1].ID); err != nil {
+			t.Fatalf("set status: %v", err)
+		}
+
+		ready, err := w.svc.List(ctx, document.ListInput{TenantID: w.tenantID, Status: "ready"})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		uploaded, err := w.svc.List(ctx, document.ListInput{TenantID: w.tenantID, Status: "uploaded"})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+
+		if !slices.Equal(filenames(ready.Documents), []string{"doc-01.pdf"}) {
+			t.Fatalf("unexpected ready documents: %v", filenames(ready.Documents))
+		}
+		if !slices.Equal(filenames(uploaded.Documents), []string{"doc-02.pdf", "doc-00.pdf"}) {
+			t.Fatalf("unexpected uploaded documents: %v", filenames(uploaded.Documents))
+		}
+	})
+
+	t.Run("searches the file name, ignoring case", func(t *testing.T) {
+		w := newWorld(t)
+		for _, name := range []string{"Invoice-2026.pdf", "notes.pdf"} {
+			if _, err := w.upload(pdf(name), name); err != nil {
+				t.Fatalf("upload: %v", err)
+			}
+		}
+
+		page, err := w.svc.List(ctx, document.ListInput{TenantID: w.tenantID, Query: " INVOICE "})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+
+		if !slices.Equal(filenames(page.Documents), []string{"Invoice-2026.pdf"}) {
+			t.Fatalf("unexpected result: %v", filenames(page.Documents))
+		}
+	})
+
+	// In LIKE, % and _ are wildcards. A user who types them means the characters.
+	t.Run("wildcards in the search are plain characters", func(t *testing.T) {
+		w := newWorld(t)
+		for _, name := range []string{"100%.pdf", "1000.pdf", "a_b.pdf", "axb.pdf"} {
+			if _, err := w.upload(pdf(name), name); err != nil {
+				t.Fatalf("upload: %v", err)
+			}
+		}
+
+		for query, want := range map[string]string{"100%": "100%.pdf", "a_b": "a_b.pdf"} {
+			page, err := w.svc.List(ctx, document.ListInput{TenantID: w.tenantID, Query: query})
+			if err != nil {
+				t.Fatalf("list %q: %v", query, err)
+			}
+
+			if !slices.Equal(filenames(page.Documents), []string{want}) {
+				t.Fatalf("query %q: expected only %s, got %v", query, want, filenames(page.Documents))
+			}
+		}
+	})
+
+	t.Run("rejects bad input", func(t *testing.T) {
+		w := newWorld(t)
+
+		cases := []struct {
+			name string
+			in   document.ListInput
+			want error
+		}{
+			{"negative limit", document.ListInput{Limit: -1}, document.ErrInvalidLimit},
+			{"limit above the maximum", document.ListInput{Limit: document.MaxPageSize + 1}, document.ErrInvalidLimit},
+			{"unknown status", document.ListInput{Status: "bogus"}, document.ErrInvalidStatus},
+			{"search too long", document.ListInput{Query: strings.Repeat("a", document.MaxQueryLength+1)}, document.ErrInvalidQuery},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tc.in.TenantID = w.tenantID
+
+				_, err := w.svc.List(ctx, tc.in)
+
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("expected %v, got %v", tc.want, err)
+				}
+			})
 		}
 	})
 }
