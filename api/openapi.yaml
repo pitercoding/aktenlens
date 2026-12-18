@@ -7,7 +7,7 @@ info:
   description: |
     Aktenlens is a multi-tenant document intelligence service. This contract
     covers sign-up, sign-in, sessions, roles, the members of a tenant and
-    the upload of documents. The other document endpoints come in later phases.
+    uploading, reading and listing documents. Deleting and downloading come in later phases.
 
     ## Conventions
 
@@ -381,6 +381,115 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+    get:
+      tags: [Documents]
+      operationId: listDocuments
+      summary: List my tenant's documents
+      description: |
+        Returns one page of the caller's tenant documents, newest first. Every
+        member can call it. To get the next page, send `next_cursor` back as
+        `cursor`; the last page has `next_cursor: null`. Wrong parameters
+        answer `422` and name the parameter in `errors`.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: limit
+          in: query
+          description: Page size.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          description: The `next_cursor` of the previous page. Treat it as opaque text.
+          schema:
+            type: string
+            maxLength: 512
+        - name: status
+          in: query
+          description: Only documents in this status.
+          schema:
+            $ref: "#/components/schemas/DocumentStatus"
+        - name: q
+          in: query
+          description: Part of the file name. Case does not matter, and `%` and `_` are plain characters.
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        "200":
+          description: One page of documents.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocumentList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: A query parameter is wrong. `errors` names it (`limit`, `cursor`, `status` or `q`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ValidationProblem"
+              example:
+                type: about:blank
+                title: Unprocessable Entity
+                status: 422
+                detail: one or more fields are invalid
+                errors:
+                  limit: must be a whole number from 1 to 100
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/documents/{id}:
+    get:
+      tags: [Documents]
+      operationId: getDocument
+      summary: Get one document
+      description: |
+        Returns a document of the caller's tenant. A document that does not
+        exist, one that belongs to another tenant and an `id` that is not a
+        UUID all answer the same `404`.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The document.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: There is no such document in the caller's tenant.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Not Found
+                status: 404
+                detail: document not found
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -540,6 +649,23 @@ components:
               additionalProperties:
                 type: string
 
+    DocumentStatus:
+      type: string
+      enum: [uploaded, text_extracted, analyzed, ready, failed]
+      description: Where the document is in the processing pipeline. A new upload is `uploaded`.
+
+    DocumentList:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Document"
+        next_cursor:
+          type: [string, "null"]
+          description: Send it as `cursor` to get the next page. `null` on the last page.
+
     Document:
       type: object
       required: [id, filename, size_bytes, sha256, status, uploaded_by, created_at]
@@ -561,9 +687,7 @@ components:
           pattern: "^[0-9a-f]{64}$"
           description: SHA-256 of the file content, in lowercase hex.
         status:
-          type: string
-          enum: [uploaded, text_extracted, analyzed, ready, failed]
-          description: Where the document is in the processing pipeline. A new upload is `uploaded`.
+          $ref: "#/components/schemas/DocumentStatus"
         uploaded_by:
           type: string
           format: uuid

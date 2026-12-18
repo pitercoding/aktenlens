@@ -7,13 +7,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -337,6 +340,10 @@ func (failingService) Get(context.Context, uuid.UUID, uuid.UUID) (document.Docum
 	return document.Document{}, errors.New(secretDetail)
 }
 
+func (failingService) List(context.Context, document.ListInput) (document.Page, error) {
+	return document.Page{}, errors.New(secretDetail)
+}
+
 // alwaysSignedIn accepts any token.
 type alwaysSignedIn struct{}
 
@@ -443,11 +450,18 @@ func (a apiWorld) get(id, token string) *httptest.ResponseRecorder {
 	return rec
 }
 
-// uploadAs uploads a PDF and returns the id of the new document.
+// uploadAs uploads a PDF called contract.pdf and returns the id of the new document.
 func (a apiWorld) uploadAs(t *testing.T, token, content string) string {
 	t.Helper()
 
-	body, ct := buildForm(t, formPart{"file", "contract.pdf", content})
+	return a.uploadNamed(t, token, "contract.pdf", content)
+}
+
+// uploadNamed uploads a PDF with the given file name and returns its id.
+func (a apiWorld) uploadNamed(t *testing.T, token, filename, content string) string {
+	t.Helper()
+
+	body, ct := buildForm(t, formPart{"file", filename, content})
 	rec := a.post(body, ct, token)
 	requireStatus(t, rec, http.StatusAccepted)
 
@@ -513,6 +527,187 @@ func TestGetEndpointHidesInternalErrors(t *testing.T) {
 	document.NewHandler(alwaysSignedIn{}, failingService{}).RegisterRoutes(mux)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/documents/"+uuid.NewString(), nil)
+	req.Header.Set("Cookie", auth.SessionCookieName+"=any")
+	rec := httptest.NewRecorder()
+
+	mux.ServeHTTP(rec, req)
+
+	requireStatus(t, rec, http.StatusInternalServerError)
+	if strings.Contains(rec.Body.String(), "10.0.0.5") {
+		t.Fatalf("an internal error leaked to the client: %s", rec.Body.String())
+	}
+}
+
+// list sends GET /api/v1/documents with a raw query string, for example
+// "limit=2&status=ready". An empty token means no cookie.
+func (a apiWorld) list(query, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/documents?"+query, nil)
+	if token != "" {
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+token)
+	}
+
+	rec := httptest.NewRecorder()
+	a.mux.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// items returns the "items" array of a list answer as a slice of file names.
+func items(t *testing.T, rec *httptest.ResponseRecorder) []string {
+	t.Helper()
+
+	raw, ok := decode(t, rec)["items"].([]any)
+	if !ok {
+		t.Fatalf("items is not an array: %s", rec.Body.String())
+	}
+
+	names := make([]string, 0, len(raw))
+	for _, item := range raw {
+		names = append(names, item.(map[string]any)["filename"].(string))
+	}
+
+	return names
+}
+
+func TestListEndpoint(t *testing.T) {
+	t.Run("lists the documents of the tenant, newest first", func(t *testing.T) {
+		a := newAPIWorld(t)
+		a.uploadNamed(t, a.token, "first.pdf", pdf("1"))
+		a.uploadNamed(t, a.token, "second.pdf", pdf("2"))
+
+		rec := a.list("", a.token)
+
+		requireStatus(t, rec, http.StatusOK)
+		if got := items(t, rec); !slices.Equal(got, []string{"second.pdf", "first.pdf"}) {
+			t.Fatalf("unexpected items: %v", got)
+		}
+		body := decode(t, rec)
+		if body["next_cursor"] != nil {
+			t.Fatalf("expected no next_cursor, got %v", body["next_cursor"])
+		}
+		// Each item has the same 7 fields as the other endpoints.
+		first := body["items"].([]any)[0].(map[string]any)
+		if len(first) != 7 {
+			t.Fatalf("expected 7 fields per item, got %v", first)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("expected Cache-Control no-store, got %q", cc)
+		}
+	})
+
+	t.Run("next_cursor walks through the pages", func(t *testing.T) {
+		a := newAPIWorld(t)
+		for i, name := range []string{"a.pdf", "b.pdf", "c.pdf"} {
+			a.uploadNamed(t, a.token, name, pdf(fmt.Sprint(i)))
+		}
+
+		page1 := a.list("limit=2", a.token)
+		requireStatus(t, page1, http.StatusOK)
+		cursor, ok := decode(t, page1)["next_cursor"].(string)
+		if !ok || cursor == "" {
+			t.Fatalf("expected a next_cursor, got %s", page1.Body.String())
+		}
+
+		page2 := a.list("limit=2&cursor="+url.QueryEscape(cursor), a.token)
+
+		requireStatus(t, page2, http.StatusOK)
+		if got := items(t, page2); !slices.Equal(got, []string{"a.pdf"}) {
+			t.Fatalf("unexpected second page: %v", got)
+		}
+		if decode(t, page2)["next_cursor"] != nil {
+			t.Fatalf("the last page must have no next_cursor: %s", page2.Body.String())
+		}
+	})
+
+	t.Run("an empty list is an empty array", func(t *testing.T) {
+		a := newAPIWorld(t)
+
+		rec := a.list("", a.token)
+
+		requireStatus(t, rec, http.StatusOK)
+		// null would break clients that loop over items.
+		if !strings.Contains(rec.Body.String(), `"items":[]`) {
+			t.Fatalf("expected an empty array, got %s", rec.Body.String())
+		}
+	})
+
+	t.Run("filters by file name and by status", func(t *testing.T) {
+		a := newAPIWorld(t)
+		a.uploadNamed(t, a.token, "invoice.pdf", pdf("1"))
+		a.uploadNamed(t, a.token, "notes.pdf", pdf("2"))
+
+		byName := a.list("q=INVOICE", a.token)
+		requireStatus(t, byName, http.StatusOK)
+		if got := items(t, byName); !slices.Equal(got, []string{"invoice.pdf"}) {
+			t.Fatalf("unexpected result for q: %v", got)
+		}
+
+		ready := a.list("status=ready", a.token)
+		requireStatus(t, ready, http.StatusOK)
+		if got := items(t, ready); len(got) != 0 {
+			t.Fatalf("nothing is ready yet, got %v", got)
+		}
+	})
+
+	t.Run("without a session it is unauthorized", func(t *testing.T) {
+		a := newAPIWorld(t)
+
+		requireStatus(t, a.list("", ""), http.StatusUnauthorized)
+	})
+
+	t.Run("another tenant sees nothing", func(t *testing.T) {
+		a := newAPIWorld(t)
+		a.uploadNamed(t, a.token, "secret.pdf", pdf("1"))
+		bob := a.signInAs(t, "bob@example.com")
+
+		rec := a.list("", bob)
+
+		requireStatus(t, rec, http.StatusOK)
+		if got := items(t, rec); len(got) != 0 {
+			t.Fatalf("Bob must not see Alice's documents, got %v", got)
+		}
+	})
+
+	t.Run("a bad parameter answers 422 and names the field", func(t *testing.T) {
+		a := newAPIWorld(t)
+
+		cases := []struct {
+			name  string
+			query string
+			field string
+		}{
+			{"limit is not a number", "limit=abc", "limit"},
+			{"limit is zero", "limit=0", "limit"},
+			{"limit is negative", "limit=-5", "limit"},
+			{"limit is above the maximum", "limit=101", "limit"},
+			{"cursor is garbage", "cursor=not-a-cursor", "cursor"},
+			{"cursor is too long", "cursor=" + strings.Repeat("a", 600), "cursor"},
+			{"status is unknown", "status=bogus", "status"},
+			{"search is too long", "q=" + strings.Repeat("a", 101), "q"},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := a.list(tc.query, a.token)
+
+				requireStatus(t, rec, http.StatusUnprocessableEntity)
+				fields, _ := decode(t, rec)["errors"].(map[string]any)
+				if _, ok := fields[tc.field]; !ok {
+					t.Fatalf("expected an error for %q, got %s", tc.field, rec.Body.String())
+				}
+			})
+		}
+	})
+}
+
+func TestListEndpointHidesInternalErrors(t *testing.T) {
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	mux := http.NewServeMux()
+	document.NewHandler(alwaysSignedIn{}, failingService{}).RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/documents", nil)
 	req.Header.Set("Cookie", auth.SessionCookieName+"=any")
 	rec := httptest.NewRecorder()
 
