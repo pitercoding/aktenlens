@@ -323,13 +323,17 @@ func TestUploadEndpoint(t *testing.T) {
 	})
 }
 
-// failingUploader simulates a broken service, with details that must never
+// failingService simulates a broken service, with details that must never
 // reach the client.
-type failingUploader struct{}
+type failingService struct{}
 
 const secretDetail = "pq: password authentication failed for user app at 10.0.0.5"
 
-func (failingUploader) Upload(context.Context, document.UploadInput) (document.Document, error) {
+func (failingService) Upload(context.Context, document.UploadInput) (document.Document, error) {
+	return document.Document{}, errors.New(secretDetail)
+}
+
+func (failingService) Get(context.Context, uuid.UUID, uuid.UUID) (document.Document, error) {
 	return document.Document{}, errors.New(secretDetail)
 }
 
@@ -345,7 +349,7 @@ func TestUploadEndpointHidesInternalErrors(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
 	mux := http.NewServeMux()
-	document.NewHandler(alwaysSignedIn{}, failingUploader{}).RegisterRoutes(mux)
+	document.NewHandler(alwaysSignedIn{}, failingService{}).RegisterRoutes(mux)
 
 	body, ct := buildForm(t, formPart{"file", "a.pdf", pdf("x")})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/documents", body)
@@ -402,5 +406,120 @@ func TestUploadEndpointAllowsSlowUploads(t *testing.T) {
 	if resp.StatusCode != http.StatusAccepted {
 		got, _ := io.ReadAll(resp.Body)
 		t.Fatalf("expected 202, got %d: %s", resp.StatusCode, got)
+	}
+}
+
+// signInAs registers a user in a new tenant and returns the session token.
+func (a apiWorld) signInAs(t *testing.T, email string) string {
+	t.Helper()
+	ctx := context.Background()
+
+	authSvc := auth.NewService(a.pool)
+	if _, err := authSvc.Register(ctx, auth.RegisterInput{
+		TenantName: "Other GmbH",
+		Email:      email,
+		Password:   "correct-horse-battery",
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	session, err := authSvc.Login(ctx, auth.LoginInput{Email: email, Password: "correct-horse-battery"})
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	return session.Token
+}
+
+// get sends GET /api/v1/documents/{id}. An empty token means no cookie.
+func (a apiWorld) get(id, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/documents/"+id, nil)
+	if token != "" {
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+token)
+	}
+
+	rec := httptest.NewRecorder()
+	a.mux.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// uploadAs uploads a PDF and returns the id of the new document.
+func (a apiWorld) uploadAs(t *testing.T, token, content string) string {
+	t.Helper()
+
+	body, ct := buildForm(t, formPart{"file", "contract.pdf", content})
+	rec := a.post(body, ct, token)
+	requireStatus(t, rec, http.StatusAccepted)
+
+	return decode(t, rec)["id"].(string)
+}
+
+func TestGetEndpoint(t *testing.T) {
+	t.Run("shows a document of the tenant", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("contract"))
+
+		rec := a.get(id, a.token)
+
+		requireStatus(t, rec, http.StatusOK)
+		got := decode(t, rec)
+		if got["id"] != id || got["filename"] != "contract.pdf" || got["status"] != "uploaded" {
+			t.Fatalf("unexpected body: %v", got)
+		}
+		// Same 7 fields as the upload answer: no storage key, no tenant.
+		if len(got) != 7 {
+			t.Fatalf("expected 7 fields, got %v", got)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("expected Cache-Control no-store, got %q", cc)
+		}
+	})
+
+	t.Run("without a session it is unauthorized", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("contract"))
+
+		requireStatus(t, a.get(id, ""), http.StatusUnauthorized)
+	})
+
+	t.Run("another tenant gets 404, the same as for an unknown id", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("secret"))
+		bob := a.signInAs(t, "bob@example.com")
+
+		foreign := a.get(id, bob)
+		unknown := a.get(uuid.NewString(), bob)
+
+		requireStatus(t, foreign, http.StatusNotFound)
+		requireStatus(t, unknown, http.StatusNotFound)
+		// Same answer: Bob cannot learn that the document exists.
+		if foreign.Body.String() != unknown.Body.String() {
+			t.Fatalf("answers differ: %q vs %q", foreign.Body.String(), unknown.Body.String())
+		}
+	})
+
+	t.Run("an id that is not a UUID gets 404", func(t *testing.T) {
+		a := newAPIWorld(t)
+
+		requireStatus(t, a.get("not-a-uuid", a.token), http.StatusNotFound)
+	})
+}
+
+func TestGetEndpointHidesInternalErrors(t *testing.T) {
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	mux := http.NewServeMux()
+	document.NewHandler(alwaysSignedIn{}, failingService{}).RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/documents/"+uuid.NewString(), nil)
+	req.Header.Set("Cookie", auth.SessionCookieName+"=any")
+	rec := httptest.NewRecorder()
+
+	mux.ServeHTTP(rec, req)
+
+	requireStatus(t, rec, http.StatusInternalServerError)
+	if strings.Contains(rec.Body.String(), "10.0.0.5") {
+		t.Fatalf("an internal error leaked to the client: %s", rec.Body.String())
 	}
 }

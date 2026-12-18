@@ -38,9 +38,10 @@ const (
 
 var errTooManyParts = errors.New("document: too many form fields")
 
-// uploader is the part of Service the handler needs.
-type uploader interface {
+// documentService is the part of Service the handler needs.
+type documentService interface {
 	Upload(ctx context.Context, in UploadInput) (Document, error)
+	Get(ctx context.Context, tenantID, id uuid.UUID) (Document, error)
 }
 
 // authenticator is what RequireAuth needs. *auth.Service satisfies it.
@@ -50,12 +51,12 @@ type authenticator interface {
 
 // Handler serves the document endpoints.
 type Handler struct {
-	authn  authenticator
-	upload uploader
+	authn authenticator
+	docs  documentService
 }
 
-func NewHandler(authn authenticator, upload uploader) *Handler {
-	return &Handler{authn: authn, upload: upload}
+func NewHandler(authn authenticator, docs documentService) *Handler {
+	return &Handler{authn: authn, docs: docs}
 }
 
 // RegisterRoutes attaches the document routes to mux. Every route needs a
@@ -66,6 +67,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	}
 
 	mux.Handle("POST /api/v1/documents", signedIn(h.handleUpload))
+	mux.Handle("GET /api/v1/documents/{id}", signedIn(h.handleGet))
 }
 
 // documentResponse is what the API shows about a document. There is no storage
@@ -123,7 +125,7 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	doc, err := h.upload.Upload(r.Context(), UploadInput{
+	doc, err := h.docs.Upload(r.Context(), UploadInput{
 		// Who and where come from the session. Never from the form.
 		TenantID: account.TenantID,
 		UserID:   account.UserID,
@@ -137,6 +139,42 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	platform.WriteJSON(w, http.StatusAccepted, toResponse(doc))
+}
+
+// handleGet shows one document of the caller's tenant. Every "no" is the same
+// 404: a document that does not exist, one that belongs to another tenant and
+// an id that is not even a UUID look identical from outside.
+func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
+	account, ok := auth.AccountFrom(r.Context())
+	if !ok {
+		// Cannot happen behind RequireAuth: fail closed.
+		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+
+		return
+	}
+
+	// The tenant comes from the session, never from the request.
+	doc, err := h.docs.Get(r.Context(), account.TenantID, id)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+
+		return
+	case err != nil:
+		log.Printf("document: get failed: %v", err)
+		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+
+		return
+	}
+
+	platform.WriteJSON(w, http.StatusOK, toResponse(doc))
 }
 
 // extendDeadlines gives this request more time than the server-wide limits.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -18,6 +19,11 @@ import (
 
 // ActionUpload is the audit log action for an upload.
 const ActionUpload = "document.upload"
+
+// ErrNotFound means there is no such document in the caller's tenant. A
+// document of another tenant gives the same error: the caller must not be able
+// to tell the two cases apart.
+var ErrNotFound = errors.New("document: not found")
 
 // ErrDuplicate means the tenant already has a document with the same content
 // (same SHA-256). To upload again, the other one must be deleted first.
@@ -133,6 +139,20 @@ func (s *Service) Upload(ctx context.Context, in UploadInput) (Document, error) 
 		}
 
 		return Document{}, fmt.Errorf("document: save: %w", err)
+	}
+
+	return fromRow(row), nil
+}
+
+// Get returns one document of the tenant. The query filters by tenant_id, so
+// a document of another tenant is simply not found.
+func (s *Service) Get(ctx context.Context, tenantID, id uuid.UUID) (Document, error) {
+	row, err := store.New(s.pool).GetDocument(ctx, store.GetDocumentParams{TenantID: tenantID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Document{}, ErrNotFound
+	}
+	if err != nil {
+		return Document{}, fmt.Errorf("document: get: %w", err)
 	}
 
 	return fromRow(row), nil

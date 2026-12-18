@@ -344,3 +344,52 @@ func TestUpload(t *testing.T) {
 		requireNoTempFiles(t, w.tempDir)
 	})
 }
+
+func TestGet(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("returns a document of the tenant", func(t *testing.T) {
+		w := newWorld(t)
+		uploaded, err := w.upload(pdf("contract"), "contract.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		got, err := w.svc.Get(ctx, w.tenantID, uploaded.ID)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		if got.ID != uploaded.ID || got.Filename != "contract.pdf" || got.Status != "uploaded" {
+			t.Fatalf("unexpected document: %+v", got)
+		}
+	})
+
+	t.Run("a document of another tenant is not found", func(t *testing.T) {
+		w := newWorld(t)
+		uploaded, err := w.upload(pdf("secret"), "secret.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		other, err := store.New(w.pool).CreateTenant(ctx, "Other GmbH")
+		if err != nil {
+			t.Fatalf("create tenant: %v", err)
+		}
+
+		// The id is right, but the tenant is not the owner's.
+		_, err = w.svc.Get(ctx, other.ID, uploaded.ID)
+
+		if !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("an unknown id is not found", func(t *testing.T) {
+		w := newWorld(t)
+
+		_, err := w.svc.Get(ctx, w.tenantID, uuid.New())
+
+		if !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+}
