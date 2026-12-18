@@ -18,10 +18,14 @@ import (
 
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/tenant"
 )
 
-// ActionUpload is the audit log action for an upload.
-const ActionUpload = "document.upload"
+// Audit log actions. The log keeps ids only, never a file name.
+const (
+	ActionUpload = "document.upload"
+	ActionDelete = "document.delete"
+)
 
 // ErrNotFound means there is no such document in the caller's tenant. A
 // document of another tenant gives the same error: the caller must not be able
@@ -45,6 +49,10 @@ var (
 
 // validStatuses are the values allowed by the CHECK in migration 00003.
 var validStatuses = []string{"uploaded", "text_extracted", "analyzed", "ready", "failed"}
+
+// ErrForbidden means the caller may not do this to a document of their own
+// tenant: a member deleting someone else's upload.
+var ErrForbidden = errors.New("document: not allowed")
 
 // ErrDuplicate means the tenant already has a document with the same content
 // (same SHA-256). To upload again, the other one must be deleted first.
@@ -257,6 +265,87 @@ func containsPattern(text string) string {
 	return "%" + likeEscaper.Replace(text) + "%"
 }
 
+// DeleteInput says who deletes which document. All of it comes from the
+// session and the URL, never from the request body.
+type DeleteInput struct {
+	TenantID uuid.UUID
+	UserID   uuid.UUID
+	Role     tenant.Role
+	ID       uuid.UUID
+}
+
+// Delete removes a document. A member may delete their own uploads; an admin or
+// an owner may delete any document of the tenant.
+//
+// The row goes first (in a transaction with its audit entry), then the file.
+// If removing the file fails, the file is left without a row: that is logged
+// and the delete still succeeds, because for the user the document is gone.
+// The opposite order could leave a row whose file is missing, a broken document.
+func (s *Service) Delete(ctx context.Context, in DeleteInput) error {
+	// Fail closed: an unknown role can do nothing.
+	if !in.Role.AtLeast(tenant.RoleMember) {
+		return ErrForbidden
+	}
+
+	// Tenant-scoped, so another tenant's document is ErrNotFound, never
+	// ErrForbidden: the caller must not learn that it exists.
+	doc, err := s.Get(ctx, in.TenantID, in.ID)
+	if err != nil {
+		return err
+	}
+
+	if doc.UploadedBy != in.UserID && !in.Role.AtLeast(tenant.RoleAdmin) {
+		return ErrForbidden
+	}
+
+	key, err := s.deleteRow(ctx, in)
+	if err != nil {
+		return err
+	}
+
+	s.removeOrphan(ctx, key)
+
+	return nil
+}
+
+// deleteRow deletes the row and writes the audit entry in one transaction. It
+// returns the storage key so the caller can delete the file.
+func (s *Service) deleteRow(ctx context.Context, in DeleteInput) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("document: delete: %w", err)
+	}
+	// After a successful Commit, Rollback does nothing.
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	q := store.New(tx)
+
+	key, err := q.DeleteDocument(ctx, store.DeleteDocumentParams{TenantID: in.TenantID, ID: in.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Someone else deleted it between our check and now.
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("document: delete: %w", err)
+	}
+
+	err = q.CreateAuditEntry(ctx, store.CreateAuditEntryParams{
+		TenantID: in.TenantID,
+		UserID:   &in.UserID,
+		Action:   ActionDelete,
+		TargetID: &in.ID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("document: delete: audit: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("document: delete: %w", err)
+	}
+
+	return key, nil
+}
+
 // save inserts the document and its audit entry in one transaction: both
 // exist or neither does.
 func (s *Service) save(ctx context.Context, params store.CreateDocumentParams) (store.Document, error) {
@@ -298,8 +387,9 @@ func (s *Service) removeOrphan(ctx context.Context, key string) {
 	defer cancel()
 
 	if err := s.storage.Delete(ctx, key); err != nil {
-		// The key is two random ids, so it is safe to log.
-		log.Printf("document: could not remove the orphan file %s: %v", key, err)
+		// The key is two random ids from our own database, and %q quotes it
+		// anyway, so it is safe to log.
+		log.Printf("document: could not remove the orphan file %q: %v", key, err) //nolint:gosec // G706: see above
 	}
 }
 
