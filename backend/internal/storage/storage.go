@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 )
 
 var (
@@ -34,4 +35,15 @@ type Storage interface {
 	// Delete removes key. Deleting a key that does not exist is not an error,
 	// so a retry after a failure is always safe.
 	Delete(ctx context.Context, key string) error
+}
+
+// Presigner is implemented by storages that can give out a temporary link to
+// download an object straight from the storage (R2). The link works without
+// our credentials, so it must be short-lived. Memory and Local do not
+// implement it.
+type Presigner interface {
+	// PresignGet returns a link that downloads key until ttl has passed. The
+	// download is offered as an attachment named filename. The link is signed:
+	// changing any part of it makes it stop working.
+	PresignGet(ctx context.Context, key, filename string, ttl time.Duration) (string, error)
 }

@@ -85,6 +85,13 @@ type apiWorld struct {
 
 func newAPIWorld(t *testing.T) apiWorld {
 	t.Helper()
+
+	return newAPIWorldWith(t, storage.NewMemory())
+}
+
+// newAPIWorldWith is newAPIWorld with the given storage.
+func newAPIWorldWith(t *testing.T, st storage.Storage) apiWorld {
+	t.Helper()
 	ctx := context.Background()
 
 	pool := testdb.NewPool(t)
@@ -103,13 +110,12 @@ func newAPIWorld(t *testing.T) apiWorld {
 		t.Fatalf("login: %v", err)
 	}
 
-	mem := storage.NewMemory()
-	svc := document.NewService(pool, mem, document.WithTempDir(t.TempDir()))
+	svc := document.NewService(pool, st, document.WithTempDir(t.TempDir()))
 
 	mux := http.NewServeMux()
 	document.NewHandler(authSvc, svc).RegisterRoutes(mux)
 
-	return apiWorld{mux: mux, pool: pool, storage: mem, account: account, token: session.Token}
+	return apiWorld{mux: mux, pool: pool, storage: st, account: account, token: session.Token}
 }
 
 // post sends the form to POST /api/v1/documents. An empty token means no cookie.
@@ -344,6 +350,10 @@ func (failingService) Get(context.Context, uuid.UUID, uuid.UUID) (document.Docum
 
 func (failingService) Delete(context.Context, document.DeleteInput) error {
 	return errors.New(secretDetail)
+}
+
+func (failingService) DownloadURL(context.Context, uuid.UUID, uuid.UUID) (document.Download, error) {
+	return document.Download{}, errors.New(secretDetail)
 }
 
 func (failingService) List(context.Context, document.ListInput) (document.Page, error) {
@@ -873,6 +883,113 @@ func TestDeleteEndpointHidesInternalErrors(t *testing.T) {
 	document.NewHandler(alwaysSignedIn{}, failingService{}).RegisterRoutes(mux)
 
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/documents/"+uuid.NewString(), nil)
+	req.Header.Set("Cookie", auth.SessionCookieName+"=any")
+	rec := httptest.NewRecorder()
+
+	mux.ServeHTTP(rec, req)
+
+	requireStatus(t, rec, http.StatusInternalServerError)
+	if strings.Contains(rec.Body.String(), "10.0.0.5") {
+		t.Fatalf("an internal error leaked to the client: %s", rec.Body.String())
+	}
+}
+
+// download sends GET /api/v1/documents/{id}/download. An empty token means no cookie.
+func (a apiWorld) download(id, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/documents/"+id+"/download", nil)
+	if token != "" {
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+token)
+	}
+
+	rec := httptest.NewRecorder()
+	a.mux.ServeHTTP(rec, req)
+
+	return rec
+}
+
+func TestDownloadEndpoint(t *testing.T) {
+	newWorld := func(t *testing.T) apiWorld {
+		t.Helper()
+
+		return newAPIWorldWith(t, &presigningStorage{Storage: storage.NewMemory()})
+	}
+
+	t.Run("any member of the tenant gets a short-lived link", func(t *testing.T) {
+		a := newWorld(t)
+		carol := a.addMember(t, "carol@example.com", tenant.RoleMember)
+		id := a.uploadAs(t, a.token, pdf("alice")) // uploaded by Alice, read by Carol
+
+		before := time.Now()
+		rec := a.download(id, carol)
+
+		requireStatus(t, rec, http.StatusOK)
+		got := decode(t, rec)
+		wantKey := storage.Key(a.account.TenantID, uuid.MustParse(id))
+		if got["url"] != "https://files.example/"+wantKey+"?sig=abc" {
+			t.Fatalf("unexpected link: %v", got["url"])
+		}
+		expires, err := time.Parse(time.RFC3339, got["expires_at"].(string))
+		if err != nil {
+			t.Fatalf("expires_at is not a date: %v", err)
+		}
+		if expires.Before(before) || expires.After(before.Add(document.DownloadURLTTL+time.Minute)) {
+			t.Fatalf("unexpected expiry %v", expires)
+		}
+		if len(got) != 2 {
+			t.Fatalf("expected only url and expires_at, got %v", got)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("a link must not be cached, got Cache-Control %q", cc)
+		}
+	})
+
+	t.Run("without a session it is unauthorized", func(t *testing.T) {
+		a := newWorld(t)
+		id := a.uploadAs(t, a.token, pdf("alice"))
+
+		requireStatus(t, a.download(id, ""), http.StatusUnauthorized)
+	})
+
+	t.Run("another tenant gets 404, the same as for an unknown id", func(t *testing.T) {
+		a := newWorld(t)
+		id := a.uploadAs(t, a.token, pdf("secret"))
+		bob := a.signInAs(t, "bob@example.com")
+
+		foreign := a.download(id, bob)
+		unknown := a.download(uuid.NewString(), bob)
+
+		requireStatus(t, foreign, http.StatusNotFound)
+		requireStatus(t, unknown, http.StatusNotFound)
+		if foreign.Body.String() != unknown.Body.String() {
+			t.Fatalf("answers differ: %q vs %q", foreign.Body.String(), unknown.Body.String())
+		}
+		if strings.Contains(foreign.Body.String(), "files.example") {
+			t.Fatalf("a link leaked to another tenant: %s", foreign.Body.String())
+		}
+	})
+
+	t.Run("an id that is not a UUID gets 404", func(t *testing.T) {
+		a := newWorld(t)
+
+		requireStatus(t, a.download("not-a-uuid", a.token), http.StatusNotFound)
+	})
+
+	t.Run("a storage without links answers 501", func(t *testing.T) {
+		a := newAPIWorld(t) // memory storage: cannot presign
+		id := a.uploadAs(t, a.token, pdf("alice"))
+
+		requireStatus(t, a.download(id, a.token), http.StatusNotImplemented)
+	})
+}
+
+func TestDownloadEndpointHidesInternalErrors(t *testing.T) {
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	mux := http.NewServeMux()
+	document.NewHandler(alwaysSignedIn{}, failingService{}).RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/documents/"+uuid.NewString()+"/download", nil)
 	req.Header.Set("Cookie", auth.SessionCookieName+"=any")
 	rec := httptest.NewRecorder()
 

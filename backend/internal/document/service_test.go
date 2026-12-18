@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -813,6 +814,127 @@ func TestDelete(t *testing.T) {
 
 		if _, err := w.upload(pdf("again"), "again.pdf"); err != nil {
 			t.Fatalf("a deleted file must be uploadable again, got %v", err)
+		}
+	})
+}
+
+// presigningStorage is a storage that can give out download links. The link is
+// fake, and the call is recorded so tests can see what the service asked for.
+type presigningStorage struct {
+	storage.Storage
+	err error // when set, PresignGet fails with it
+
+	calls    int
+	key      string
+	filename string
+	ttl      time.Duration
+}
+
+func (p *presigningStorage) PresignGet(_ context.Context, key, filename string, ttl time.Duration) (string, error) {
+	p.calls++
+	p.key, p.filename, p.ttl = key, filename, ttl
+
+	if p.err != nil {
+		return "", p.err
+	}
+
+	return "https://files.example/" + key + "?sig=abc", nil
+}
+
+func TestDownloadURL(t *testing.T) {
+	ctx := context.Background()
+
+	// newPresigning returns a service on this world's database that uses a
+	// storage with download links, and a document already uploaded through it.
+	newPresigning := func(t *testing.T) (w world, svc *document.Service, ps *presigningStorage, doc document.Document) {
+		t.Helper()
+
+		w = newWorld(t)
+		ps = &presigningStorage{Storage: storage.NewMemory()}
+		svc = document.NewService(w.pool, ps, document.WithTempDir(w.tempDir))
+
+		doc, err := svc.Upload(ctx, document.UploadInput{
+			TenantID: w.tenantID, UserID: w.userID, Filename: "contract.pdf", Content: strings.NewReader(pdf("x")),
+		})
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		return w, svc, ps, doc
+	}
+
+	t.Run("gives a short-lived link for a document of the tenant", func(t *testing.T) {
+		w, svc, ps, doc := newPresigning(t)
+
+		before := time.Now()
+		got, err := svc.DownloadURL(ctx, w.tenantID, doc.ID)
+		after := time.Now()
+		if err != nil {
+			t.Fatalf("download url: %v", err)
+		}
+
+		key := storage.Key(w.tenantID, doc.ID)
+		if got.URL != "https://files.example/"+key+"?sig=abc" {
+			t.Fatalf("unexpected link: %q", got.URL)
+		}
+		if ps.key != key || ps.filename != "contract.pdf" || ps.ttl != document.DownloadURLTTL {
+			t.Fatalf("the storage was asked for %q %q %v", ps.key, ps.filename, ps.ttl)
+		}
+		// The expiry is announced as "now plus the lifetime".
+		if got.ExpiresAt.Before(before.Add(document.DownloadURLTTL)) || got.ExpiresAt.After(after.Add(document.DownloadURLTTL)) {
+			t.Fatalf("unexpected expiry %v", got.ExpiresAt)
+		}
+	})
+
+	t.Run("a document of another tenant is not found and no link is made", func(t *testing.T) {
+		w, svc, ps, doc := newPresigning(t)
+		other, err := store.New(w.pool).CreateTenant(ctx, "Other GmbH")
+		if err != nil {
+			t.Fatalf("create tenant: %v", err)
+		}
+
+		_, err = svc.DownloadURL(ctx, other.ID, doc.ID)
+
+		if !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+		if ps.calls != 0 {
+			t.Fatalf("no link must be made, the storage was called %d times", ps.calls)
+		}
+	})
+
+	t.Run("an unknown id is not found", func(t *testing.T) {
+		w, svc, _, _ := newPresigning(t)
+
+		_, err := svc.DownloadURL(ctx, w.tenantID, uuid.New())
+
+		if !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("a storage without links says so", func(t *testing.T) {
+		w := newWorld(t) // its storage cannot presign
+		doc, err := w.upload(pdf("x"), "contract.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		_, err = w.svc.DownloadURL(ctx, w.tenantID, doc.ID)
+
+		if !errors.Is(err, document.ErrDownloadUnsupported) {
+			t.Fatalf("expected ErrDownloadUnsupported, got %v", err)
+		}
+	})
+
+	t.Run("a storage failure is an error, not a 404", func(t *testing.T) {
+		w, svc, ps, doc := newPresigning(t)
+		ps.err = errors.New("signing failed")
+
+		_, err := svc.DownloadURL(ctx, w.tenantID, doc.ID)
+
+		if err == nil || errors.Is(err, document.ErrNotFound) || errors.Is(err, document.ErrDownloadUnsupported) {
+			t.Fatalf("expected a plain error, got %v", err)
 		}
 	})
 }

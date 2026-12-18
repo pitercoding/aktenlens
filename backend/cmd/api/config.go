@@ -26,12 +26,19 @@ type config struct {
 	// domain) allowed to call state-changing endpoints (see platform.CSRFProtection).
 	TrustedOrigins []string
 
-	// StorageDriver says where uploaded files live: "" (documents disabled)
-	// or "local" (a folder on disk). "r2" arrives with the Cloudflare PR.
+	// StorageDriver says where uploaded files live: "" (documents disabled),
+	// "local" (a folder on disk, development) or "r2" (Cloudflare R2).
 	StorageDriver string
 
 	// StorageDir is the folder used by the "local" driver.
 	StorageDir string
+
+	// The "r2" driver settings. R2SecretAccessKey is a secret: it must never be
+	// printed or put in an error message.
+	R2Endpoint        string
+	R2Bucket          string
+	R2AccessKeyID     string
+	R2SecretAccessKey string
 }
 
 // loadConfig reads and validates the settings. getenv is os.Getenv in
@@ -60,6 +67,26 @@ func loadConfig(getenv func(string) string) (config, error) {
 	cfg.StorageDir = strings.TrimSpace(getenv("STORAGE_DIR"))
 	if cfg.StorageDriver == "local" && cfg.StorageDir == "" {
 		return config{}, errors.New("STORAGE_DIR: is required when STORAGE_DRIVER=local")
+	}
+
+	cfg.R2Endpoint = strings.TrimSpace(getenv("R2_ENDPOINT"))
+	cfg.R2Bucket = strings.TrimSpace(getenv("R2_BUCKET"))
+	cfg.R2AccessKeyID = strings.TrimSpace(getenv("R2_ACCESS_KEY_ID"))
+	cfg.R2SecretAccessKey = strings.TrimSpace(getenv("R2_SECRET_ACCESS_KEY"))
+
+	if cfg.StorageDriver == "r2" {
+		// Only the variable names go in the messages, never the values.
+		required := []struct{ name, value string }{
+			{"R2_ENDPOINT", cfg.R2Endpoint},
+			{"R2_BUCKET", cfg.R2Bucket},
+			{"R2_ACCESS_KEY_ID", cfg.R2AccessKeyID},
+			{"R2_SECRET_ACCESS_KEY", cfg.R2SecretAccessKey},
+		}
+		for _, r := range required {
+			if r.value == "" {
+				return config{}, fmt.Errorf("%s: is required when STORAGE_DRIVER=r2", r.name)
+			}
+		}
 	}
 
 	return cfg, nil
@@ -109,16 +136,16 @@ func parseList(value string) []string {
 	return items
 }
 
-// parseStorageDriver accepts "" (documents disabled) or "local", any case.
-// Anything else, including the not yet available "r2", is an error: a typo
-// must not silently turn the feature off.
+// parseStorageDriver accepts "" (documents disabled), "local" or "r2", any
+// case. Anything else is an error: a typo must not silently turn the feature
+// off.
 func parseStorageDriver(value string) (string, error) {
 	driver := strings.ToLower(strings.TrimSpace(value))
 
 	switch driver {
-	case "", "local":
+	case "", "local", "r2":
 		return driver, nil
 	default:
-		return "", fmt.Errorf("unknown driver %q (use \"local\", or leave empty to disable documents)", value)
+		return "", fmt.Errorf("unknown driver %q (use \"local\" or \"r2\", or leave empty to disable documents)", value)
 	}
 }

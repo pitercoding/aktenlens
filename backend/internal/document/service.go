@@ -32,6 +32,10 @@ const (
 // to tell the two cases apart.
 var ErrNotFound = errors.New("document: not found")
 
+// DownloadURLTTL is how long a download link works. It is short on purpose: the
+// link needs no login, so anyone who gets it can download until it expires.
+const DownloadURLTTL = 2 * time.Minute
+
 // Paging and search limits for List.
 const (
 	DefaultPageSize = 20
@@ -49,6 +53,10 @@ var (
 
 // validStatuses are the values allowed by the CHECK in migration 00003.
 var validStatuses = []string{"uploaded", "text_extracted", "analyzed", "ready", "failed"}
+
+// ErrDownloadUnsupported means the storage cannot give out download links (the
+// local development storage). Only R2 can.
+var ErrDownloadUnsupported = errors.New("document: this storage cannot give out download links")
 
 // ErrForbidden means the caller may not do this to a document of their own
 // tenant: a member deleting someone else's upload.
@@ -263,6 +271,42 @@ var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 // everything is a plain character.
 func containsPattern(text string) string {
 	return "%" + likeEscaper.Replace(text) + "%"
+}
+
+// Download is a temporary link to the file, straight from the storage.
+type Download struct {
+	URL       string
+	ExpiresAt time.Time
+}
+
+// DownloadURL checks that the document belongs to the tenant and returns a
+// short-lived link to its file. Any member of the tenant may download any of its
+// documents, like they may read and list them.
+//
+// The file itself never passes through this server: the browser downloads it
+// from the storage with the link.
+func (s *Service) DownloadURL(ctx context.Context, tenantID, id uuid.UUID) (Download, error) {
+	// Tenant-scoped: another tenant's document is ErrNotFound, and no link is made.
+	doc, err := s.Get(ctx, tenantID, id)
+	if err != nil {
+		return Download{}, err
+	}
+
+	presigner, ok := s.storage.(storage.Presigner)
+	if !ok {
+		return Download{}, ErrDownloadUnsupported
+	}
+
+	// The key is always <tenant>/<document>: a CHECK in migration 00003 enforces
+	// it, so there is no need to read it from the database.
+	expires := time.Now().Add(DownloadURLTTL)
+
+	link, err := presigner.PresignGet(ctx, storage.Key(tenantID, doc.ID), doc.Filename, DownloadURLTTL)
+	if err != nil {
+		return Download{}, fmt.Errorf("document: download link: %w", err)
+	}
+
+	return Download{URL: link, ExpiresAt: expires.UTC()}, nil
 }
 
 // DeleteInput says who deletes which document. All of it comes from the

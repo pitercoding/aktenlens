@@ -62,6 +62,20 @@ func openStorage(cfg config) (storage.Storage, func(), error) {
 		}
 
 		return local, func() { _ = local.Close() }, nil
+	case "r2":
+		r2, err := storage.NewR2(storage.R2Config{
+			Endpoint:        cfg.R2Endpoint,
+			Bucket:          cfg.R2Bucket,
+			AccessKeyID:     cfg.R2AccessKeyID,
+			SecretAccessKey: cfg.R2SecretAccessKey,
+		})
+		if err != nil {
+			// NewR2 never puts the keys in its errors.
+			return nil, nil, fmt.Errorf("open R2 storage: %w", err)
+		}
+
+		// Nothing to release: the client holds no open files.
+		return r2, func() {}, nil
 	default:
 		// loadConfig already rejects other drivers; this guards a future driver
 		// added there but forgotten here.

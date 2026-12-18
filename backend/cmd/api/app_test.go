@@ -307,6 +307,39 @@ func TestOpenStorage(t *testing.T) {
 		}
 	})
 
+	t.Run("r2 gives a storage without calling the network", func(t *testing.T) {
+		st, closeStorage, err := openStorage(config{
+			StorageDriver: "r2", R2Endpoint: "https://abc.eu.r2.cloudflarestorage.com", R2Bucket: "docs",
+			R2AccessKeyID: "key", R2SecretAccessKey: "secret",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer closeStorage()
+
+		if st == nil {
+			t.Fatal("expected a storage")
+		}
+		// It can give out download links, which the document service needs.
+		if _, ok := st.(storage.Presigner); !ok {
+			t.Fatalf("the r2 storage must be a storage.Presigner, got %T", st)
+		}
+	})
+
+	t.Run("a bad r2 endpoint is an error that does not leak the secret", func(t *testing.T) {
+		_, _, err := openStorage(config{
+			StorageDriver: "r2", R2Endpoint: "ftp://nope", R2Bucket: "docs",
+			R2AccessKeyID: "key", R2SecretAccessKey: "super-secret-value",
+		})
+
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		if strings.Contains(err.Error(), "super-secret-value") {
+			t.Fatalf("the error leaks the secret: %q", err)
+		}
+	})
+
 	t.Run("an unknown driver is an error", func(t *testing.T) {
 		if _, _, err := openStorage(config{StorageDriver: "tape"}); err == nil {
 			t.Fatal("expected an error")
