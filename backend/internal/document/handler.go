@@ -45,6 +45,7 @@ type documentService interface {
 	Upload(ctx context.Context, in UploadInput) (Document, error)
 	Get(ctx context.Context, tenantID, id uuid.UUID) (Document, error)
 	List(ctx context.Context, in ListInput) (Page, error)
+	Delete(ctx context.Context, in DeleteInput) error
 }
 
 // authenticator is what RequireAuth needs. *auth.Service satisfies it.
@@ -72,6 +73,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/documents", signedIn(h.handleUpload))
 	mux.Handle("GET /api/v1/documents", signedIn(h.handleList))
 	mux.Handle("GET /api/v1/documents/{id}", signedIn(h.handleGet))
+	mux.Handle("DELETE /api/v1/documents/{id}", signedIn(h.handleDelete))
 }
 
 // documentResponse is what the API shows about a document. There is no storage
@@ -179,6 +181,46 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	platform.WriteJSON(w, http.StatusOK, toResponse(doc))
+}
+
+// handleDelete removes a document. It answers 204 with no body. As in handleGet,
+// a document of another tenant, an unknown id and a bad id are all the same 404.
+// Only a document of the caller's own tenant can answer 403.
+func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
+	account, ok := auth.AccountFrom(r.Context())
+	if !ok {
+		// Cannot happen behind RequireAuth: fail closed.
+		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+
+		return
+	}
+
+	// Who and where come from the session. Never from the request.
+	err = h.docs.Delete(r.Context(), DeleteInput{
+		TenantID: account.TenantID,
+		UserID:   account.UserID,
+		Role:     account.Role,
+		ID:       id,
+	})
+
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, ErrNotFound):
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+	case errors.Is(err, ErrForbidden):
+		platform.WriteProblem(w, http.StatusForbidden, "you do not have permission to do this")
+	default:
+		log.Printf("document: delete failed: %v", err)
+		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+	}
 }
 
 // Messages for the list parameters that can be wrong.

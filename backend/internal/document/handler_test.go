@@ -28,6 +28,8 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/document"
 	"github.com/pitercoding/aktenlens/backend/internal/platform/testdb"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
+	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/tenant"
 )
 
 // formPart is one part of a multipart form. A part with a filename is a file;
@@ -338,6 +340,10 @@ func (failingService) Upload(context.Context, document.UploadInput) (document.Do
 
 func (failingService) Get(context.Context, uuid.UUID, uuid.UUID) (document.Document, error) {
 	return document.Document{}, errors.New(secretDetail)
+}
+
+func (failingService) Delete(context.Context, document.DeleteInput) error {
+	return errors.New(secretDetail)
 }
 
 func (failingService) List(context.Context, document.ListInput) (document.Page, error) {
@@ -708,6 +714,165 @@ func TestListEndpointHidesInternalErrors(t *testing.T) {
 	document.NewHandler(alwaysSignedIn{}, failingService{}).RegisterRoutes(mux)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/documents", nil)
+	req.Header.Set("Cookie", auth.SessionCookieName+"=any")
+	rec := httptest.NewRecorder()
+
+	mux.ServeHTTP(rec, req)
+
+	requireStatus(t, rec, http.StatusInternalServerError)
+	if strings.Contains(rec.Body.String(), "10.0.0.5") {
+		t.Fatalf("an internal error leaked to the client: %s", rec.Body.String())
+	}
+}
+
+// addMember adds a user with the given role to the tenant of the signed-in
+// user and returns their session token. The service has no "invite" yet, so
+// the user is created directly.
+func (a apiWorld) addMember(t *testing.T, email string, role tenant.Role) string {
+	t.Helper()
+	ctx := context.Background()
+
+	hash, err := auth.HashPassword("correct-horse-battery")
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	q := store.New(a.pool)
+	user, err := q.CreateUser(ctx, store.CreateUserParams{Email: email, PasswordHash: hash})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	err = q.CreateMembership(ctx, store.CreateMembershipParams{
+		UserID: user.ID, TenantID: a.account.TenantID, Role: string(role),
+	})
+	if err != nil {
+		t.Fatalf("create membership: %v", err)
+	}
+
+	session, err := auth.NewService(a.pool).Login(ctx, auth.LoginInput{Email: email, Password: "correct-horse-battery"})
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	return session.Token
+}
+
+// del sends DELETE /api/v1/documents/{id}. An empty token means no cookie.
+func (a apiWorld) del(id, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/documents/"+id, nil)
+	if token != "" {
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+token)
+	}
+
+	rec := httptest.NewRecorder()
+	a.mux.ServeHTTP(rec, req)
+
+	return rec
+}
+
+func TestDeleteEndpoint(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("the uploader deletes their document: 204, and it is gone", func(t *testing.T) {
+		a := newAPIWorld(t)
+		carol := a.addMember(t, "carol@example.com", tenant.RoleMember)
+		id := a.uploadAs(t, carol, pdf("carol"))
+		docID := uuid.MustParse(id)
+
+		rec := a.del(id, carol)
+
+		requireStatus(t, rec, http.StatusNoContent)
+		if rec.Body.Len() != 0 {
+			t.Fatalf("a 204 has no body, got %q", rec.Body.String())
+		}
+		requireStatus(t, a.get(id, carol), http.StatusNotFound)
+		if got := items(t, a.list("", carol)); len(got) != 0 {
+			t.Fatalf("the list must be empty, got %v", got)
+		}
+		// The file is gone from the storage too.
+		_, err := a.storage.Open(ctx, storage.Key(a.account.TenantID, docID))
+		if !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("the file must be gone, got %v", err)
+		}
+	})
+
+	t.Run("a member cannot delete someone else's document: 403", func(t *testing.T) {
+		a := newAPIWorld(t)
+		carol := a.addMember(t, "carol@example.com", tenant.RoleMember)
+		id := a.uploadAs(t, a.token, pdf("alice"))
+
+		rec := a.del(id, carol)
+
+		requireStatus(t, rec, http.StatusForbidden)
+		// Still there.
+		requireStatus(t, a.get(id, a.token), http.StatusOK)
+	})
+
+	t.Run("an admin deletes a member's document", func(t *testing.T) {
+		a := newAPIWorld(t)
+		carol := a.addMember(t, "carol@example.com", tenant.RoleMember)
+		dave := a.addMember(t, "dave@example.com", tenant.RoleAdmin)
+		id := a.uploadAs(t, carol, pdf("carol"))
+
+		requireStatus(t, a.del(id, dave), http.StatusNoContent)
+		requireStatus(t, a.get(id, a.token), http.StatusNotFound)
+	})
+
+	t.Run("the owner deletes a member's document", func(t *testing.T) {
+		a := newAPIWorld(t)
+		carol := a.addMember(t, "carol@example.com", tenant.RoleMember)
+		id := a.uploadAs(t, carol, pdf("carol"))
+
+		requireStatus(t, a.del(id, a.token), http.StatusNoContent)
+	})
+
+	t.Run("without a session it is unauthorized", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("alice"))
+
+		requireStatus(t, a.del(id, ""), http.StatusUnauthorized)
+		requireStatus(t, a.get(id, a.token), http.StatusOK)
+	})
+
+	t.Run("another tenant gets 404, the same as for an unknown id", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("secret"))
+		bob := a.signInAs(t, "bob@example.com")
+
+		foreign := a.del(id, bob)
+		unknown := a.del(uuid.NewString(), bob)
+
+		requireStatus(t, foreign, http.StatusNotFound)
+		requireStatus(t, unknown, http.StatusNotFound)
+		if foreign.Body.String() != unknown.Body.String() {
+			t.Fatalf("answers differ: %q vs %q", foreign.Body.String(), unknown.Body.String())
+		}
+		// Bob (an owner of another tenant) deleted nothing.
+		requireStatus(t, a.get(id, a.token), http.StatusOK)
+	})
+
+	t.Run("an id that is not a UUID gets 404", func(t *testing.T) {
+		a := newAPIWorld(t)
+
+		requireStatus(t, a.del("not-a-uuid", a.token), http.StatusNotFound)
+	})
+
+	t.Run("the same file can be uploaded again after a delete", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("again"))
+		requireStatus(t, a.del(id, a.token), http.StatusNoContent)
+
+		a.uploadAs(t, a.token, pdf("again"))
+	})
+}
+
+func TestDeleteEndpointHidesInternalErrors(t *testing.T) {
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	mux := http.NewServeMux()
+	document.NewHandler(alwaysSignedIn{}, failingService{}).RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/documents/"+uuid.NewString(), nil)
 	req.Header.Set("Cookie", auth.SessionCookieName+"=any")
 	rec := httptest.NewRecorder()
 
