@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -19,13 +20,15 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/platform/testdb"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/tenant"
 )
 
 // recordingStorage wraps a real storage and remembers what happened to it, so
 // tests can see which files exist and which were removed.
 type recordingStorage struct {
-	inner   storage.Storage
-	failPut error // when set, every Put fails with it
+	inner      storage.Storage
+	failPut    error // when set, every Put fails with it
+	failDelete error // when set, every Delete fails with it
 
 	mu   sync.Mutex
 	puts int
@@ -57,6 +60,9 @@ func (s *recordingStorage) Open(ctx context.Context, key string) (io.ReadCloser,
 }
 
 func (s *recordingStorage) Delete(ctx context.Context, key string) error {
+	if s.failDelete != nil {
+		return s.failDelete
+	}
 	if err := s.inner.Delete(ctx, key); err != nil {
 		return err
 	}
@@ -608,6 +614,205 @@ func TestList(t *testing.T) {
 					t.Fatalf("expected %v, got %v", tc.want, err)
 				}
 			})
+		}
+	})
+}
+
+// deleteAs deletes a document of this world's tenant as the given user and role.
+func (w world) deleteAs(userID uuid.UUID, role tenant.Role, id uuid.UUID) error {
+	return w.svc.Delete(context.Background(), document.DeleteInput{
+		TenantID: w.tenantID,
+		UserID:   userID,
+		Role:     role,
+		ID:       id,
+	})
+}
+
+// otherUser creates a second user. Only the id matters: the role is passed to
+// Delete directly.
+func (w world) otherUser(t *testing.T) uuid.UUID {
+	t.Helper()
+
+	user, err := store.New(w.pool).CreateUser(context.Background(),
+		store.CreateUserParams{Email: "bob@example.com", PasswordHash: "hash"})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	return user.ID
+}
+
+// auditCount counts the audit entries for one action on one document.
+func auditCount(t *testing.T, pool *pgxpool.Pool, action string, target uuid.UUID) int {
+	t.Helper()
+
+	var n int
+	err := pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM audit_log WHERE action = $1 AND target_id = $2", action, target).Scan(&n)
+	if err != nil {
+		t.Fatalf("count audit entries: %v", err)
+	}
+
+	return n
+}
+
+func TestDelete(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a member deletes their own upload: row, file and an audit entry", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("mine"), "mine.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		if err := w.deleteAs(w.userID, tenant.RoleMember, doc.ID); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+
+		if _, err := w.svc.Get(ctx, w.tenantID, doc.ID); !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("the document must be gone, got %v", err)
+		}
+		if w.storage.Count() != 0 {
+			t.Fatalf("the file must be gone, %d left", w.storage.Count())
+		}
+		if n := auditCount(t, w.pool, document.ActionDelete, doc.ID); n != 1 {
+			t.Fatalf("expected 1 audit entry, got %d", n)
+		}
+	})
+
+	t.Run("a member cannot delete someone else's upload", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("alice"), "alice.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		bob := w.otherUser(t)
+
+		err = w.deleteAs(bob, tenant.RoleMember, doc.ID)
+
+		if !errors.Is(err, document.ErrForbidden) {
+			t.Fatalf("expected ErrForbidden, got %v", err)
+		}
+		// Nothing changed.
+		if _, err := w.svc.Get(ctx, w.tenantID, doc.ID); err != nil {
+			t.Fatalf("the document must survive: %v", err)
+		}
+		if w.storage.Count() != 1 {
+			t.Fatalf("the file must survive, %d stored", w.storage.Count())
+		}
+		if n := auditCount(t, w.pool, document.ActionDelete, doc.ID); n != 0 {
+			t.Fatalf("a refused delete must leave no audit entry, got %d", n)
+		}
+	})
+
+	for _, role := range []tenant.Role{tenant.RoleAdmin, tenant.RoleOwner} {
+		t.Run(string(role)+" deletes any upload of the tenant", func(t *testing.T) {
+			w := newWorld(t)
+			doc, err := w.upload(pdf("alice"), "alice.pdf")
+			if err != nil {
+				t.Fatalf("upload: %v", err)
+			}
+			boss := w.otherUser(t)
+
+			if err := w.deleteAs(boss, role, doc.ID); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+
+			if _, err := w.svc.Get(ctx, w.tenantID, doc.ID); !errors.Is(err, document.ErrNotFound) {
+				t.Fatalf("the document must be gone, got %v", err)
+			}
+		})
+	}
+
+	t.Run("an unknown role deletes nothing, not even its own upload", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("mine"), "mine.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		err = w.deleteAs(w.userID, tenant.Role("hacker"), doc.ID)
+
+		if !errors.Is(err, document.ErrForbidden) {
+			t.Fatalf("expected ErrForbidden, got %v", err)
+		}
+	})
+
+	t.Run("a document of another tenant is not found, even for an owner", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("secret"), "secret.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		other, err := store.New(w.pool).CreateTenant(ctx, "Other GmbH")
+		if err != nil {
+			t.Fatalf("create tenant: %v", err)
+		}
+
+		err = w.svc.Delete(ctx, document.DeleteInput{
+			TenantID: other.ID, UserID: uuid.New(), Role: tenant.RoleOwner, ID: doc.ID,
+		})
+
+		if !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+		if _, err := w.svc.Get(ctx, w.tenantID, doc.ID); err != nil {
+			t.Fatalf("the document must survive: %v", err)
+		}
+		if w.storage.Count() != 1 {
+			t.Fatalf("the file must survive, %d stored", w.storage.Count())
+		}
+	})
+
+	t.Run("an unknown id is not found", func(t *testing.T) {
+		w := newWorld(t)
+
+		err := w.deleteAs(w.userID, tenant.RoleOwner, uuid.New())
+
+		if !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("a storage failure is logged and the delete still succeeds", func(t *testing.T) {
+		var logs bytes.Buffer
+		log.SetOutput(&logs)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+		w := newWorld(t)
+		doc, err := w.upload(pdf("mine"), "mine.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		w.storage.failDelete = errors.New("disk on fire")
+
+		if err := w.deleteAs(w.userID, tenant.RoleMember, doc.ID); err != nil {
+			t.Fatalf("the delete must succeed, got %v", err)
+		}
+
+		// The row is gone: the document no longer exists for the user.
+		if _, err := w.svc.Get(ctx, w.tenantID, doc.ID); !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("the document must be gone, got %v", err)
+		}
+		// The orphan file is in the log, by key (two ids, no personal data).
+		if !strings.Contains(logs.String(), storage.Key(w.tenantID, doc.ID)) {
+			t.Fatalf("expected the orphan key in the log, got %q", logs.String())
+		}
+	})
+
+	t.Run("the same file can be uploaded again after a delete", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("again"), "again.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		if err := w.deleteAs(w.userID, tenant.RoleMember, doc.ID); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+
+		if _, err := w.upload(pdf("again"), "again.pdf"); err != nil {
+			t.Fatalf("a deleted file must be uploadable again, got %v", err)
 		}
 	})
 }

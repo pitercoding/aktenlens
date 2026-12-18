@@ -7,7 +7,7 @@ info:
   description: |
     Aktenlens is a multi-tenant document intelligence service. This contract
     covers sign-up, sign-in, sessions, roles, the members of a tenant and
-    uploading, reading and listing documents. Deleting and downloading come in later phases.
+    uploading, reading, listing and deleting documents. Downloading comes in a later phase.
 
     ## Conventions
 
@@ -476,6 +476,60 @@ paths:
                 $ref: "#/components/schemas/Document"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: There is no such document in the caller's tenant.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Not Found
+                status: 404
+                detail: document not found
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    delete:
+      tags: [Documents]
+      operationId: deleteDocument
+      summary: Delete a document
+      description: |
+        Deletes a document of the caller's tenant: the record and the stored
+        file. A `member` can delete only the documents they uploaded; an
+        `admin` or the `owner` can delete any document of the tenant. The same
+        file can be uploaded again afterwards. The deletion is written to the
+        audit log (ids only).
+
+        A document that does not exist, one that belongs to another tenant and
+        an `id` that is not a UUID all answer the same `404`.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The document was deleted. There is no body.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: |
+            The request was started by another website, or the caller is a
+            `member` and the document was uploaded by someone else.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Forbidden
+                status: 403
+                detail: you do not have permission to do this
         "404":
           description: There is no such document in the caller's tenant.
           content:

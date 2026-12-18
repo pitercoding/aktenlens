@@ -254,6 +254,33 @@ func TestNewHandlerDocuments(t *testing.T) {
 	})
 }
 
+func TestNewHandlerDeleteIsProtectedAgainstCSRF(t *testing.T) {
+	h, err := newHandler(config{SecureCookies: true}, testdb.NewPool(t), storage.NewMemory(), "test")
+	if err != nil {
+		t.Fatalf("assemble the API: %v", err)
+	}
+
+	token := registerAndLogin(t, h)
+
+	var doc struct {
+		ID string `json:"id"`
+	}
+	rec := uploadPDF(h, token, nil)
+	requireStatus(t, rec, http.StatusAccepted)
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("read the upload answer: %v", err)
+	}
+	path := "/api/v1/documents/" + doc.ID
+
+	// A request started by another website is blocked, and nothing is deleted.
+	cross := map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}
+	requireStatus(t, send(h, http.MethodDelete, path, "", token, cross), http.StatusForbidden)
+	requireStatus(t, send(h, http.MethodGet, path, "", token, nil), http.StatusOK)
+
+	// The same request from our own site works.
+	requireStatus(t, send(h, http.MethodDelete, path, "", token, nil), http.StatusNoContent)
+}
+
 func TestOpenStorage(t *testing.T) {
 	t.Run("documents disabled gives no storage", func(t *testing.T) {
 		st, closeStorage, err := openStorage(config{})
