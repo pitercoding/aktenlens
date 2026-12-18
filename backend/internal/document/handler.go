@@ -9,6 +9,8 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,9 +40,11 @@ const (
 
 var errTooManyParts = errors.New("document: too many form fields")
 
-// uploader is the part of Service the handler needs.
-type uploader interface {
+// documentService is the part of Service the handler needs.
+type documentService interface {
 	Upload(ctx context.Context, in UploadInput) (Document, error)
+	Get(ctx context.Context, tenantID, id uuid.UUID) (Document, error)
+	List(ctx context.Context, in ListInput) (Page, error)
 }
 
 // authenticator is what RequireAuth needs. *auth.Service satisfies it.
@@ -50,12 +54,12 @@ type authenticator interface {
 
 // Handler serves the document endpoints.
 type Handler struct {
-	authn  authenticator
-	upload uploader
+	authn authenticator
+	docs  documentService
 }
 
-func NewHandler(authn authenticator, upload uploader) *Handler {
-	return &Handler{authn: authn, upload: upload}
+func NewHandler(authn authenticator, docs documentService) *Handler {
+	return &Handler{authn: authn, docs: docs}
 }
 
 // RegisterRoutes attaches the document routes to mux. Every route needs a
@@ -66,6 +70,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	}
 
 	mux.Handle("POST /api/v1/documents", signedIn(h.handleUpload))
+	mux.Handle("GET /api/v1/documents", signedIn(h.handleList))
+	mux.Handle("GET /api/v1/documents/{id}", signedIn(h.handleGet))
 }
 
 // documentResponse is what the API shows about a document. There is no storage
@@ -123,7 +129,7 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	doc, err := h.upload.Upload(r.Context(), UploadInput{
+	doc, err := h.docs.Upload(r.Context(), UploadInput{
 		// Who and where come from the session. Never from the form.
 		TenantID: account.TenantID,
 		UserID:   account.UserID,
@@ -137,6 +143,158 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	platform.WriteJSON(w, http.StatusAccepted, toResponse(doc))
+}
+
+// handleGet shows one document of the caller's tenant. Every "no" is the same
+// 404: a document that does not exist, one that belongs to another tenant and
+// an id that is not even a UUID look identical from outside.
+func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
+	account, ok := auth.AccountFrom(r.Context())
+	if !ok {
+		// Cannot happen behind RequireAuth: fail closed.
+		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+
+		return
+	}
+
+	// The tenant comes from the session, never from the request.
+	doc, err := h.docs.Get(r.Context(), account.TenantID, id)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+
+		return
+	case err != nil:
+		log.Printf("document: get failed: %v", err)
+		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+
+		return
+	}
+
+	platform.WriteJSON(w, http.StatusOK, toResponse(doc))
+}
+
+// Messages for the list parameters that can be wrong.
+const (
+	limitMessage  = "must be a whole number from 1 to 100"
+	cursorMessage = "is not valid"
+	statusMessage = "must be one of: uploaded, text_extracted, analyzed, ready, failed"
+	queryMessage  = "must be at most 100 characters"
+)
+
+// maxCursorLength stops absurdly long cursors before they are decoded. Our own
+// cursors are about 80 characters.
+const maxCursorLength = 512
+
+// listErrors maps the service's validation errors to the parameter and message
+// the client sees.
+var listErrors = []struct {
+	err     error
+	field   string
+	message string
+}{
+	{ErrInvalidLimit, "limit", limitMessage},
+	{ErrInvalidStatus, "status", statusMessage},
+	{ErrInvalidQuery, "q", queryMessage},
+}
+
+// handleList shows one page of the caller's documents, newest first. The query
+// string is untrusted input: every wrong parameter answers 422 with its name.
+func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
+	account, ok := auth.AccountFrom(r.Context())
+	if !ok {
+		// Cannot happen behind RequireAuth: fail closed.
+		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	input, problems := parseListQuery(r.URL.Query())
+	if len(problems) > 0 {
+		platform.WriteValidationProblem(w, problems)
+
+		return
+	}
+
+	// The tenant comes from the session, never from the request.
+	input.TenantID = account.TenantID
+
+	page, err := h.docs.List(r.Context(), input)
+	if err != nil {
+		for _, known := range listErrors {
+			if errors.Is(err, known.err) {
+				platform.WriteValidationProblem(w, map[string]string{known.field: known.message})
+
+				return
+			}
+		}
+
+		log.Printf("document: list failed: %v", err)
+		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+
+		return
+	}
+
+	platform.WriteJSON(w, http.StatusOK, toListResponse(page))
+}
+
+// parseListQuery reads limit and cursor. status and q are passed on as they
+// are: the service validates them.
+func parseListQuery(values url.Values) (ListInput, map[string]string) {
+	var input ListInput
+
+	problems := make(map[string]string)
+
+	if raw := values.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			problems["limit"] = limitMessage
+		} else {
+			input.Limit = n
+		}
+	}
+
+	if raw := values.Get("cursor"); raw != "" {
+		cursor, err := ParseCursor(raw)
+		if err != nil || len(raw) > maxCursorLength {
+			problems["cursor"] = cursorMessage
+		} else {
+			input.After = &cursor
+		}
+	}
+
+	input.Status = values.Get("status")
+	input.Query = values.Get("q")
+
+	return input, problems
+}
+
+// listResponse is one page. next_cursor is null on the last page.
+type listResponse struct {
+	Items      []documentResponse `json:"items"`
+	NextCursor *string            `json:"next_cursor"`
+}
+
+func toListResponse(page Page) listResponse {
+	// make, not nil: an empty page must be [] in JSON, not null.
+	out := listResponse{Items: make([]documentResponse, 0, len(page.Documents))}
+
+	for _, d := range page.Documents {
+		out.Items = append(out.Items, toResponse(d))
+	}
+	if page.Next != nil {
+		next := page.Next.String()
+		out.NextCursor = &next
+	}
+
+	return out
 }
 
 // extendDeadlines gives this request more time than the server-wide limits.

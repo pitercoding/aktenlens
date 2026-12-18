@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -18,6 +22,29 @@ import (
 
 // ActionUpload is the audit log action for an upload.
 const ActionUpload = "document.upload"
+
+// ErrNotFound means there is no such document in the caller's tenant. A
+// document of another tenant gives the same error: the caller must not be able
+// to tell the two cases apart.
+var ErrNotFound = errors.New("document: not found")
+
+// Paging and search limits for List.
+const (
+	DefaultPageSize = 20
+	MaxPageSize     = 100
+	MaxQueryLength  = 100
+)
+
+// Errors for a List request that breaks the rules. The handler turns them into
+// messages about the field.
+var (
+	ErrInvalidLimit  = errors.New("document: limit must be between 1 and 100")
+	ErrInvalidStatus = errors.New("document: unknown status")
+	ErrInvalidQuery  = errors.New("document: search text is too long")
+)
+
+// validStatuses are the values allowed by the CHECK in migration 00003.
+var validStatuses = []string{"uploaded", "text_extracted", "analyzed", "ready", "failed"}
 
 // ErrDuplicate means the tenant already has a document with the same content
 // (same SHA-256). To upload again, the other one must be deleted first.
@@ -136,6 +163,98 @@ func (s *Service) Upload(ctx context.Context, in UploadInput) (Document, error) 
 	}
 
 	return fromRow(row), nil
+}
+
+// Get returns one document of the tenant. The query filters by tenant_id, so
+// a document of another tenant is simply not found.
+func (s *Service) Get(ctx context.Context, tenantID, id uuid.UUID) (Document, error) {
+	row, err := store.New(s.pool).GetDocument(ctx, store.GetDocumentParams{TenantID: tenantID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Document{}, ErrNotFound
+	}
+	if err != nil {
+		return Document{}, fmt.Errorf("document: get: %w", err)
+	}
+
+	return fromRow(row), nil
+}
+
+// ListInput says which documents to list. Zero values mean "no filter" (and
+// the default page size).
+type ListInput struct {
+	TenantID uuid.UUID
+	Limit    int     // 0 means DefaultPageSize
+	After    *Cursor // nil means the first page
+	Status   string  // "" means any status
+	Query    string  // part of the file name, "" means any name
+}
+
+// Page is one page of documents, newest first. Next is nil on the last page.
+type Page struct {
+	Documents []Document
+	Next      *Cursor
+}
+
+// List returns one page of the tenant's documents, newest first.
+func (s *Service) List(ctx context.Context, in ListInput) (Page, error) {
+	limit := in.Limit
+	switch {
+	case limit == 0:
+		limit = DefaultPageSize
+	case limit < 0 || limit > MaxPageSize:
+		return Page{}, ErrInvalidLimit
+	}
+
+	// One extra row tells us whether there is a next page, without a COUNT.
+	params := store.ListDocumentsParams{TenantID: in.TenantID, RowLimit: int32(limit) + 1}
+
+	if in.Status != "" {
+		if !slices.Contains(validStatuses, in.Status) {
+			return Page{}, ErrInvalidStatus
+		}
+		params.Status = &in.Status
+	}
+
+	if query := strings.TrimSpace(in.Query); query != "" {
+		if utf8.RuneCountInString(query) > MaxQueryLength {
+			return Page{}, ErrInvalidQuery
+		}
+		pattern := containsPattern(query)
+		params.FilenamePattern = &pattern
+	}
+
+	if in.After != nil {
+		params.AfterCreatedAt = &in.After.CreatedAt
+		params.AfterID = &in.After.ID
+	}
+
+	rows, err := store.New(s.pool).ListDocuments(ctx, params)
+	if err != nil {
+		return Page{}, fmt.Errorf("document: list: %w", err)
+	}
+
+	page := Page{Documents: make([]Document, 0, len(rows))}
+
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		page.Next = &Cursor{CreatedAt: last.CreatedAt, ID: last.ID}
+	}
+	for _, row := range rows {
+		page.Documents = append(page.Documents, fromRow(row))
+	}
+
+	return page, nil
+}
+
+// likeEscaper escapes the three characters that mean something in a LIKE
+// pattern. Postgres uses the backslash as the escape character by default.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// containsPattern turns the user's text into a "contains" pattern where
+// everything is a plain character.
+func containsPattern(text string) string {
+	return "%" + likeEscaper.Replace(text) + "%"
 }
 
 // save inserts the document and its audit entry in one transaction: both
