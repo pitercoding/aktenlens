@@ -1,0 +1,82 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/pitercoding/aktenlens/backend/internal/extract"
+	"github.com/pitercoding/aktenlens/backend/internal/platform"
+	"github.com/pitercoding/aktenlens/backend/internal/storage"
+	"github.com/pitercoding/aktenlens/backend/internal/worker"
+)
+
+// version is set at build time with -ldflags "-X main.version=<commit>".
+// Without it (go run, local builds) it stays "dev".
+var version = "dev"
+
+func main() {
+	// log.Fatal calls os.Exit, which skips deferred calls. Keeping the work in
+	// run() lets the deferred cleanups execute before the process ends.
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	// ctx ends on Ctrl+C (os.Interrupt) or when Docker or Render stops the
+	// service (SIGTERM). The pool then finishes the running jobs and returns.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Settings first: a wrong value stops the worker before it touches the database.
+	cfg, err := worker.LoadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+
+	storageCfg, err := storage.LoadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+
+	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	// Deferred calls run in reverse order: Run returns first (every job is
+	// finished), and only then the pool closes.
+	defer pool.Close()
+
+	files, closeStorage, err := storage.Open(storageCfg)
+	if err != nil {
+		return err
+	}
+	defer closeStorage()
+
+	// A missing pdftotext is noticed now, not on the first document.
+	extractor, err := extract.NewPdftotext()
+	if errors.Is(err, extract.ErrToolNotFound) {
+		return fmt.Errorf("%w (install poppler-utils)", err)
+	}
+	if err != nil {
+		return err
+	}
+
+	p, err := newPool(cfg, pool, files, extractor)
+	if err != nil {
+		return err
+	}
+
+	log.Printf("Aktenlens worker %s started with %d workers", version, cfg.Concurrency)
+
+	p.Run(ctx)
+
+	log.Print("Aktenlens worker stopped")
+
+	return nil
+}

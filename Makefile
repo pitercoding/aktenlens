@@ -7,7 +7,7 @@ SHELL := bash
 # Export only what the API and goose read from .env. A bare 'export' would
 # export everything. A variable that is not in .env is exported as an empty
 # string, which the API treats as "use the default".
-export DATABASE_URL COOKIE_SECURE TRUSTED_ORIGINS TRUSTED_PROXY_HOPS STORAGE_DRIVER STORAGE_DIR R2_ENDPOINT R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY
+export DATABASE_URL COOKIE_SECURE TRUSTED_ORIGINS TRUSTED_PROXY_HOPS STORAGE_DRIVER STORAGE_DIR R2_ENDPOINT R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY WORKER_CONCURRENCY WORKER_POLL_INTERVAL
 
 
 APP_NAME := aktenlens-api
@@ -17,7 +17,7 @@ BACKEND_DIR := backend
 BUILD_DIR := bin
 MAIN_PATH := ./cmd/api
 
-.PHONY: all build run dev test test-race fmt vet lint clean help db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
+.PHONY: all build run worker dev test test-race fmt vet lint clean help db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
 
 # Default target when running only 'make'
 all: help
@@ -29,6 +29,10 @@ build: ## Compile the API binary
 run: ## Run the API (go run, no binary left behind)
 	@echo "==> Running the API..."
 	cd $(BACKEND_DIR) && go run $(MAIN_PATH)
+
+worker: ## Run the background worker (needs pdftotext and a storage in .env)
+	@echo "==> Running the worker..."
+	cd $(BACKEND_DIR) && go run ./cmd/worker
 
 dev: ## Start everything in Docker (PostgreSQL + API)
 	@echo "==> Starting the full stack in Docker..."

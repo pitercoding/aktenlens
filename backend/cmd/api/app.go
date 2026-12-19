@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -44,41 +43,4 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 	// The protection wraps the whole mux, not each route: a route added later
 	// cannot forget it.
 	return protect(mux), nil
-}
-
-// openStorage builds the file storage chosen by the settings. It returns the
-// storage (nil when documents are disabled) and a function that releases it;
-// the function is always safe to call.
-func openStorage(cfg config) (storage.Storage, func(), error) {
-	switch cfg.StorageDriver {
-	case "":
-		// Return a plain nil, not a nil *Local inside the interface: that
-		// would look "not nil" to the check in newHandler.
-		return nil, func() {}, nil
-	case "local":
-		local, err := storage.NewLocal(cfg.StorageDir)
-		if err != nil {
-			return nil, nil, fmt.Errorf("open local storage: %w", err)
-		}
-
-		return local, func() { _ = local.Close() }, nil
-	case "r2":
-		r2, err := storage.NewR2(storage.R2Config{
-			Endpoint:        cfg.R2Endpoint,
-			Bucket:          cfg.R2Bucket,
-			AccessKeyID:     cfg.R2AccessKeyID,
-			SecretAccessKey: cfg.R2SecretAccessKey,
-		})
-		if err != nil {
-			// NewR2 never puts the keys in its errors.
-			return nil, nil, fmt.Errorf("open R2 storage: %w", err)
-		}
-
-		// Nothing to release: the client holds no open files.
-		return r2, func() {}, nil
-	default:
-		// loadConfig already rejects other drivers; this guards a future driver
-		// added there but forgotten here.
-		return nil, nil, fmt.Errorf("unsupported storage driver %q", cfg.StorageDriver)
-	}
 }
