@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
 	"github.com/pitercoding/aktenlens/backend/internal/tenant"
@@ -135,7 +136,7 @@ type UploadInput struct {
 //
 //  1. Spool: nothing invalid goes further (not a PDF, empty, too large).
 //  2. Put the file in the storage.
-//  3. Insert the row and the audit entry in one transaction.
+//  3. Insert the row, the audit entry and the extract_text job in one transaction.
 //
 // The storage is not part of the database transaction, so if step 3 fails the
 // file from step 2 is removed again. The worst case, a crash between the two,
@@ -412,6 +413,19 @@ func (s *Service) save(ctx context.Context, params store.CreateDocumentParams) (
 		UserID:   &params.UploadedBy,
 		Action:   ActionUpload,
 		TargetID: &row.ID,
+	})
+	if err != nil {
+		return store.Document{}, err
+	}
+
+	// The job that tells a worker to extract the text. It is created in the same
+	// transaction: if it fails, the document and the audit entry are not saved
+	// either, so a document never waits for a job that does not exist. The id is
+	// new, so "already queued" cannot happen here and the answer is ignored.
+	_, err = jobs.Enqueue(ctx, q, jobs.EnqueueInput{
+		TenantID:   params.TenantID,
+		DocumentID: row.ID,
+		Kind:       jobs.KindExtractText,
 	})
 	if err != nil {
 		return store.Document{}, err
