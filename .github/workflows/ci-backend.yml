@@ -42,6 +42,10 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # The text extraction tests run the real pdftotext program (Poppler).
+      - name: Install poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+
       # -race catches data races (important for the future worker pool)
       - name: Test
         run: go test -race ./...
