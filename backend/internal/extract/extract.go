@@ -58,15 +58,17 @@ type Fake struct {
 
 	mu    sync.Mutex
 	calls int
+	input []byte
 }
 
-// Extract reads and drops the PDF (like a real extractor would read it), then
+// Extract reads the whole PDF (like a real extractor would), remembers it, then
 // returns the configured answer.
 func (f *Fake) Extract(_ context.Context, pdf io.Reader) (string, error) {
-	_, _ = io.Copy(io.Discard, pdf)
+	data, _ := io.ReadAll(pdf)
 
 	f.mu.Lock()
 	f.calls++
+	f.input = data
 	f.mu.Unlock()
 
 	return f.Text, f.Err
@@ -78,4 +80,12 @@ func (f *Fake) Calls() int {
 	defer f.mu.Unlock()
 
 	return f.calls
+}
+
+// Input is the PDF that the last call read.
+func (f *Fake) Input() []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.input
 }

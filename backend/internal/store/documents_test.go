@@ -335,3 +335,123 @@ func TestCreateAuditEntry(t *testing.T) {
 		t.Fatalf("expected one complete and one system entry, got %d and %d", withUser, withoutUser)
 	}
 }
+
+// documentStatus reads the status of a document of the tenant.
+func documentStatus(t *testing.T, q *store.Queries, tenantID, id uuid.UUID) string {
+	t.Helper()
+
+	doc, err := q.GetDocument(context.Background(), store.GetDocumentParams{TenantID: tenantID, ID: id})
+	if err != nil {
+		t.Fatalf("get document: %v", err)
+	}
+
+	return doc.Status
+}
+
+// The worker moves a document forward one step. The step only happens from the
+// right status, so running the same job twice cannot move a document back or
+// jump over a stage.
+func TestMarkDocumentTextExtracted(t *testing.T) {
+	ctx := context.Background()
+	q, pool, tenantID, userID := documentsWorld(t)
+	doc := newDocument(t, q, tenantID, userID, "contract.pdf", 1)
+	params := store.MarkDocumentTextExtractedParams{TenantID: tenantID, ID: doc.ID}
+
+	t.Run("an uploaded document becomes text_extracted", func(t *testing.T) {
+		n, err := q.MarkDocumentTextExtracted(ctx, params)
+		if err != nil || n != 1 {
+			t.Fatalf("expected 1 row changed, got %d (err %v)", n, err)
+		}
+		if got := documentStatus(t, q, tenantID, doc.ID); got != "text_extracted" {
+			t.Fatalf("expected text_extracted, got %q", got)
+		}
+	})
+
+	t.Run("a second call changes nothing", func(t *testing.T) {
+		n, err := q.MarkDocumentTextExtracted(ctx, params)
+
+		if err != nil || n != 0 {
+			t.Fatalf("expected 0 rows changed, got %d (err %v)", n, err)
+		}
+	})
+
+	t.Run("a document further along is never moved back", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `UPDATE documents SET status = 'ready' WHERE id = $1`, doc.ID); err != nil {
+			t.Fatalf("set status: %v", err)
+		}
+
+		n, err := q.MarkDocumentTextExtracted(ctx, params)
+
+		if err != nil || n != 0 {
+			t.Fatalf("expected 0 rows changed, got %d (err %v)", n, err)
+		}
+		if got := documentStatus(t, q, tenantID, doc.ID); got != "ready" {
+			t.Fatalf("the status must stay ready, got %q", got)
+		}
+	})
+
+	t.Run("the wrong tenant changes nothing", func(t *testing.T) {
+		other := newTenant(t, q, "Other GmbH")
+		fresh := newDocument(t, q, tenantID, userID, "other.pdf", 2)
+
+		n, err := q.MarkDocumentTextExtracted(ctx, store.MarkDocumentTextExtractedParams{TenantID: other.ID, ID: fresh.ID})
+
+		if err != nil || n != 0 {
+			t.Fatalf("expected 0 rows changed, got %d (err %v)", n, err)
+		}
+		if got := documentStatus(t, q, tenantID, fresh.ID); got != "uploaded" {
+			t.Fatalf("the document must stay uploaded, got %q", got)
+		}
+	})
+}
+
+func TestMarkDocumentFailed(t *testing.T) {
+	ctx := context.Background()
+	q, pool, tenantID, userID := documentsWorld(t)
+
+	t.Run("a document in any stage can fail", func(t *testing.T) {
+		for i, status := range []string{"uploaded", "text_extracted", "analyzed", "ready"} {
+			doc := newDocument(t, q, tenantID, userID, status+".pdf", byte(10+i))
+			if _, err := pool.Exec(ctx, `UPDATE documents SET status = $1 WHERE id = $2`, status, doc.ID); err != nil {
+				t.Fatalf("set status: %v", err)
+			}
+
+			n, err := q.MarkDocumentFailed(ctx, store.MarkDocumentFailedParams{TenantID: tenantID, ID: doc.ID})
+
+			if err != nil || n != 1 {
+				t.Fatalf("%s: expected 1 row changed, got %d (err %v)", status, n, err)
+			}
+			if got := documentStatus(t, q, tenantID, doc.ID); got != "failed" {
+				t.Fatalf("%s: expected failed, got %q", status, got)
+			}
+		}
+	})
+
+	t.Run("a failed document is not changed again", func(t *testing.T) {
+		doc := newDocument(t, q, tenantID, userID, "again.pdf", 50)
+		params := store.MarkDocumentFailedParams{TenantID: tenantID, ID: doc.ID}
+		if _, err := q.MarkDocumentFailed(ctx, params); err != nil {
+			t.Fatalf("first call: %v", err)
+		}
+
+		n, err := q.MarkDocumentFailed(ctx, params)
+
+		if err != nil || n != 0 {
+			t.Fatalf("expected 0 rows changed, got %d (err %v)", n, err)
+		}
+	})
+
+	t.Run("the wrong tenant changes nothing", func(t *testing.T) {
+		other := newTenant(t, q, "Other GmbH")
+		doc := newDocument(t, q, tenantID, userID, "safe.pdf", 51)
+
+		n, err := q.MarkDocumentFailed(ctx, store.MarkDocumentFailedParams{TenantID: other.ID, ID: doc.ID})
+
+		if err != nil || n != 0 {
+			t.Fatalf("expected 0 rows changed, got %d (err %v)", n, err)
+		}
+		if got := documentStatus(t, q, tenantID, doc.ID); got != "uploaded" {
+			t.Fatalf("the document must stay uploaded, got %q", got)
+		}
+	})
+}

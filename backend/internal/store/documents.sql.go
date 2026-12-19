@@ -193,3 +193,49 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 	}
 	return items, nil
 }
+
+const markDocumentFailed = `-- name: MarkDocumentFailed :execrows
+UPDATE documents
+SET status = 'failed'
+WHERE tenant_id = $1
+    AND id = $2
+    AND status <> 'failed'
+`
+
+type MarkDocumentFailedParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+// The job gave up for good. Any stage can fail, except one already failed.
+func (q *Queries) MarkDocumentFailed(ctx context.Context, arg MarkDocumentFailedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDocumentFailed, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markDocumentTextExtracted = `-- name: MarkDocumentTextExtracted :execrows
+UPDATE documents
+SET status = 'text_extracted'
+WHERE tenant_id = $1
+    AND id = $2
+    AND status = 'uploaded'
+`
+
+type MarkDocumentTextExtractedParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+// The worker moves a document forward. Tenant-scoped, and only from the right
+// status, so running the same job twice cannot move a document back. The rows
+// changed tell the caller if the step really happened (1) or not (0).
+func (q *Queries) MarkDocumentTextExtracted(ctx context.Context, arg MarkDocumentTextExtractedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDocumentTextExtracted, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

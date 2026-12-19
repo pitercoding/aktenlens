@@ -60,3 +60,21 @@ DELETE FROM documents
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND id = sqlc.arg(id)
 RETURNING storage_key;
+
+-- The worker moves a document forward. Tenant-scoped, and only from the right
+-- status, so running the same job twice cannot move a document back. The rows
+-- changed tell the caller if the step really happened (1) or not (0).
+-- name: MarkDocumentTextExtracted :execrows
+UPDATE documents
+SET status = 'text_extracted'
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND id = sqlc.arg(id)
+    AND status = 'uploaded';
+
+-- The job gave up for good. Any stage can fail, except one already failed.
+-- name: MarkDocumentFailed :execrows
+UPDATE documents
+SET status = 'failed'
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND id = sqlc.arg(id)
+    AND status <> 'failed';
