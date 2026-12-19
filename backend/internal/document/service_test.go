@@ -213,6 +213,27 @@ func TestUpload(t *testing.T) {
 		requireNoTempFiles(t, w.tempDir)
 	})
 
+	// The job is what tells the worker "this document needs its text extracted".
+	t.Run("queues one extract_text job for the new document", func(t *testing.T) {
+		w := newWorld(t)
+
+		doc, err := w.upload(pdf("job"), "job.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		var tenantID, documentID uuid.UUID
+		var kind, status string
+		err = w.pool.QueryRow(ctx, `SELECT tenant_id, document_id, kind, status FROM jobs`).
+			Scan(&tenantID, &documentID, &kind, &status)
+		if err != nil {
+			t.Fatalf("the job must exist (and be the only one): %v", err)
+		}
+		if tenantID != w.tenantID || documentID != doc.ID || kind != "extract_text" || status != "queued" {
+			t.Fatalf("unexpected job: %s %s %s %s", tenantID, documentID, kind, status)
+		}
+	})
+
 	t.Run("cleans the file name", func(t *testing.T) {
 		w := newWorld(t)
 
@@ -242,6 +263,9 @@ func TestUpload(t *testing.T) {
 		}
 		if n := count(t, w.pool, "audit_log"); n != 1 {
 			t.Fatalf("a refused upload must not write an audit entry, got %d entries", n)
+		}
+		if n := count(t, w.pool, "jobs"); n != 1 {
+			t.Fatalf("a refused upload must not queue a job, got %d jobs", n)
 		}
 		// Both files were stored, but the second one was removed again.
 		if w.storage.Puts() != 2 || w.storage.Count() != 1 {
@@ -288,6 +312,33 @@ func TestUpload(t *testing.T) {
 
 		if w.storage.Puts() != 0 || count(t, w.pool, "documents") != 0 || count(t, w.pool, "audit_log") != 0 {
 			t.Fatal("nothing may be stored, saved or logged for an invalid file")
+		}
+		requireNoTempFiles(t, w.tempDir)
+	})
+
+	// The row, the audit entry and the job are saved in one transaction. If the
+	// job cannot be saved, none of them may stay: a document without its job
+	// would sit as "uploaded" forever. Here the jobs table is removed to make
+	// the enqueue fail for real.
+	t.Run("a job failure saves no row and no audit entry, and removes the file", func(t *testing.T) {
+		w := newWorld(t)
+		if _, err := w.pool.Exec(ctx, `DROP TABLE jobs`); err != nil {
+			t.Fatalf("drop jobs: %v", err)
+		}
+
+		_, err := w.upload(pdf("x"), "a.pdf")
+
+		if err == nil {
+			t.Fatal("the upload must fail when the job cannot be queued")
+		}
+		if errors.Is(err, document.ErrDuplicate) {
+			t.Fatal("a job failure is not a duplicate")
+		}
+		if count(t, w.pool, "documents") != 0 || count(t, w.pool, "audit_log") != 0 {
+			t.Fatal("no row and no audit entry may exist")
+		}
+		if w.storage.Count() != 0 {
+			t.Fatalf("the stored file must be removed, %d left", w.storage.Count())
 		}
 		requireNoTempFiles(t, w.tempDir)
 	})
@@ -679,6 +730,27 @@ func TestDelete(t *testing.T) {
 		}
 		if n := auditCount(t, w.pool, document.ActionDelete, doc.ID); n != 1 {
 			t.Fatalf("expected 1 audit entry, got %d", n)
+		}
+	})
+
+	// The right to erasure: nothing about the document may stay, and that
+	// includes its job.
+	t.Run("deleting a document also removes its job", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("gone"), "gone.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		if n := count(t, w.pool, "jobs"); n != 1 {
+			t.Fatalf("expected 1 job before the delete, got %d", n)
+		}
+
+		if err := w.deleteAs(w.userID, tenant.RoleMember, doc.ID); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+
+		if n := count(t, w.pool, "jobs"); n != 0 {
+			t.Fatalf("expected no job after the delete, got %d", n)
 		}
 	})
 
