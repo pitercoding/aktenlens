@@ -190,8 +190,8 @@ func (q *Queue) Complete(ctx context.Context, job Job) error {
 
 // Fail reports that an attempt failed. What happens next:
 //
-//   - the error wraps ErrPermanent, or this was the last attempt: the job is
-//     dead and never runs again;
+//   - IsFinal is true (the error wraps ErrPermanent, or this was the last
+//     attempt): the job is dead and never runs again;
 //   - otherwise: the job goes back to the queue and runs again after the
 //     backoff.
 //
@@ -205,7 +205,7 @@ func (q *Queue) Fail(ctx context.Context, job Job, cause error) error {
 		err error
 	)
 
-	if errors.Is(cause, ErrPermanent) || job.Attempt >= job.MaxAttempts {
+	if IsFinal(job, cause) {
 		n, err = q.q.KillJob(ctx, store.KillJobParams{
 			TenantID:  job.TenantID,
 			ID:        job.ID,
@@ -227,6 +227,14 @@ func (q *Queue) Fail(ctx context.Context, job Job, cause error) error {
 	}
 
 	return nil
+}
+
+// IsFinal says if a failure kills the job: the error is permanent, or this was
+// the last attempt. Fail uses this rule, and the worker uses it too, to mark the
+// document as failed at the right moment (a failure that will be retried must
+// not mark it).
+func IsFinal(job Job, cause error) bool {
+	return errors.Is(cause, ErrPermanent) || job.Attempt >= job.MaxAttempts
 }
 
 // ReapStale takes back the jobs that have been "running" for too long, because
