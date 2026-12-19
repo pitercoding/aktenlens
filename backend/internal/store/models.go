@@ -31,6 +31,29 @@ type Document struct {
 	CreatedAt  time.Time
 }
 
+type DocumentText struct {
+	DocumentID uuid.UUID
+	TenantID   uuid.UUID
+	Content    string
+	CreatedAt  time.Time
+}
+
+type Job struct {
+	ID             uuid.UUID
+	TenantID       uuid.UUID
+	DocumentID     uuid.UUID
+	Kind           string
+	Status         string
+	Attempts       int32
+	MaxAttempts    int32
+	RunAfter       time.Time
+	LockedAt       *time.Time
+	LastError      *string
+	IdempotencyKey string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 type Membership struct {
 	UserID    uuid.UUID
 	TenantID  uuid.UUID
