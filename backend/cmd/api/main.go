@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
+	"github.com/pitercoding/aktenlens/backend/internal/storage"
 )
 
 // version is set at build time with -ldflags "-X main.version=<commit>".
@@ -48,7 +49,7 @@ func run() error {
 	// use the database.
 	defer pool.Close()
 
-	st, closeStorage, err := openStorage(cfg)
+	st, closeStorage, err := storage.Open(cfg.Storage)
 	if err != nil {
 		return err
 	}
