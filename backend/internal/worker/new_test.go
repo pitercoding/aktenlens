@@ -1,0 +1,96 @@
+package worker_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pitercoding/aktenlens/backend/internal/document"
+	"github.com/pitercoding/aktenlens/backend/internal/extract"
+	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/worker"
+)
+
+// The whole path of a document: the upload saves it and queues a job, the
+// worker takes the job, extracts the text and moves the document forward.
+func TestNewBuildsAWorkerThatProcessesAnUpload(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+
+	// The upload goes through the real service, so the job is created the way
+	// production creates it.
+	doc, err := document.NewService(w.pool, w.files).Upload(ctx, document.UploadInput{
+		TenantID: w.tenantID,
+		UserID:   w.userID,
+		Filename: "contract.pdf",
+		Content:  strings.NewReader("%PDF-1.4 fictional contract"),
+	})
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	if doc.Status != "uploaded" {
+		t.Fatalf("a new document is uploaded, got %q", doc.Status)
+	}
+
+	p, err := worker.New(worker.Config{Concurrency: 2, PollInterval: 10 * time.Millisecond}, w.pool, w.files, w.extractor)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+
+	cancel, done := run(p)
+	defer cancel()
+
+	eventually(t, "the document to reach text_extracted", func() bool {
+		return w.status(t, doc.ID) == "text_extracted"
+	})
+
+	text, err := w.q.GetDocumentText(ctx, store.GetDocumentTextParams{TenantID: w.tenantID, DocumentID: doc.ID})
+	if err != nil || text.Content != "SERVICE AGREEMENT Müller GmbH" {
+		t.Fatalf("expected the text to be saved, got %+v (err %v)", text, err)
+	}
+
+	cancel()
+	waitDone(t, done)
+}
+
+// The worker reads files from the storage. Without one, it cannot do its job,
+// so it must refuse to start instead of failing every job later.
+func TestNewNeedsStorage(t *testing.T) {
+	w := newWorld(t)
+
+	_, err := worker.New(worker.Config{Concurrency: 1, PollInterval: time.Second}, w.pool, nil, &extract.Fake{})
+
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+// With no memory limit the extractor is the plain one. A limit needs prlimit,
+// and a machine without it must stop at startup, not on the first document.
+func TestNewPDFExtractor(t *testing.T) {
+	t.Run("no limit", func(t *testing.T) {
+		_, err := worker.NewPDFExtractor(worker.Config{})
+		if errors.Is(err, extract.ErrToolNotFound) {
+			if os.Getenv("CI") != "" {
+				t.Fatalf("pdftotext is required in CI: %v", err)
+			}
+			t.Skip("pdftotext is not installed")
+		}
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("a limit needs prlimit to exist", func(t *testing.T) {
+		_, err := worker.NewPDFExtractor(worker.Config{PDFMemoryMB: 128})
+
+		// Where the tools exist (Linux with poppler) it works. Anywhere else
+		// the only acceptable failure is a missing tool.
+		if err != nil && !errors.Is(err, extract.ErrToolNotFound) {
+			t.Fatalf("expected success or ErrToolNotFound, got %v", err)
+		}
+	})
+}

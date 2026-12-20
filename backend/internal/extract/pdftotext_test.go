@@ -226,3 +226,53 @@ func TestFake(t *testing.T) {
 		}
 	})
 }
+
+// A PDF can make the tool use a lot of memory. Inside the API process (which
+// shares 512 MB with the tool) that could kill everything, so the tool runs
+// under a memory limit set with the prlimit program.
+func TestPdftotextMemoryLimit(t *testing.T) {
+	data := samplePDF(t, "contract.pdf")
+
+	t.Run("a generous limit still extracts", func(t *testing.T) {
+		e := newExtractor(t, extract.WithMemoryLimit(256<<20))
+
+		text, err := extractFrom(e, data)
+		if err != nil {
+			t.Fatalf("extract: %v", err)
+		}
+		if !strings.Contains(text, "SERVICE AGREEMENT") {
+			t.Fatalf("expected the text, got %q", text)
+		}
+	})
+
+	// 1 MiB is too little even to start the tool. The error is an ordinary
+	// one, so the job is tried again, not killed as if the PDF were bad.
+	t.Run("a limit that is too small stops the tool with a plain error", func(t *testing.T) {
+		e := newExtractor(t, extract.WithMemoryLimit(1<<20))
+
+		_, err := extractFrom(e, data)
+
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		if errors.Is(err, extract.ErrUnreadablePDF) || errors.Is(err, extract.ErrTimeout) {
+			t.Fatalf("a memory limit is neither a bad PDF nor a timeout, got %v", err)
+		}
+	})
+
+	t.Run("a negative limit is refused", func(t *testing.T) {
+		_, err := extract.NewPdftotext(extract.WithMemoryLimit(-1))
+
+		if err == nil || errors.Is(err, extract.ErrToolNotFound) {
+			t.Fatalf("expected a settings error, got %v", err)
+		}
+	})
+
+	t.Run("without the prlimit program the constructor says so", func(t *testing.T) {
+		_, err := extract.NewPdftotext(extract.WithMemoryLimit(1<<20), extract.WithPrlimit("no-such-limiter-aktenlens"))
+
+		if !errors.Is(err, extract.ErrToolNotFound) {
+			t.Fatalf("expected ErrToolNotFound, got %v", err)
+		}
+	})
+}

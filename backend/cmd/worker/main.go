@@ -59,15 +59,15 @@ func run() error {
 	defer closeStorage()
 
 	// A missing pdftotext is noticed now, not on the first document.
-	extractor, err := extract.NewPdftotext()
+	extractor, err := worker.NewPDFExtractor(cfg)
 	if errors.Is(err, extract.ErrToolNotFound) {
-		return fmt.Errorf("%w (install poppler-utils)", err)
+		return fmt.Errorf("%w (install poppler-utils; a memory limit also needs prlimit from util-linux)", err)
 	}
 	if err != nil {
 		return err
 	}
 
-	p, err := newPool(cfg, pool, files, extractor)
+	p, err := worker.New(cfg, pool, files, extractor)
 	if err != nil {
 		return err
 	}
