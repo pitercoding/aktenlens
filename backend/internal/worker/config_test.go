@@ -31,6 +31,14 @@ func TestLoadConfig(t *testing.T) {
 		{"poll interval in seconds", map[string]string{"WORKER_POLL_INTERVAL": "10s"}, worker.Config{Concurrency: 2, PollInterval: 10 * time.Second}},
 		{"the smallest poll interval", map[string]string{"WORKER_POLL_INTERVAL": "100ms"}, worker.Config{Concurrency: 2, PollInterval: 100 * time.Millisecond}},
 		{"the largest poll interval", map[string]string{"WORKER_POLL_INTERVAL": "1m"}, worker.Config{Concurrency: 2, PollInterval: time.Minute}},
+
+		{"embedded", map[string]string{"WORKER_EMBEDDED": "true"}, worker.Config{Concurrency: 2, PollInterval: 2 * time.Second, Embedded: true}},
+		{"not embedded", map[string]string{"WORKER_EMBEDDED": "false"}, worker.Config{Concurrency: 2, PollInterval: 2 * time.Second}},
+		{"memory limit", map[string]string{"WORKER_PDF_MEMORY_MB": "128"}, worker.Config{Concurrency: 2, PollInterval: 2 * time.Second, PDFMemoryMB: 128}},
+		{"memory limit off", map[string]string{"WORKER_PDF_MEMORY_MB": "0"}, worker.Config{Concurrency: 2, PollInterval: 2 * time.Second}},
+		{"the largest memory limit", map[string]string{"WORKER_PDF_MEMORY_MB": "2048"}, worker.Config{Concurrency: 2, PollInterval: 2 * time.Second, PDFMemoryMB: 2048}},
+		{"empty embedded and memory mean the defaults", map[string]string{"WORKER_EMBEDDED": "", "WORKER_PDF_MEMORY_MB": ""},
+			worker.Config{Concurrency: 2, PollInterval: 2 * time.Second}},
 	}
 
 	for _, tc := range cases {
@@ -64,6 +72,18 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"poll interval: too short", "WORKER_POLL_INTERVAL", "10ms"},
 		{"poll interval: too long", "WORKER_POLL_INTERVAL", "2m"},
 		{"poll interval: negative", "WORKER_POLL_INTERVAL", "-1s"},
+
+		// Strict on purpose: "yes" or "1" silently meaning false would leave
+		// production with no worker and nobody would notice.
+		{"embedded: yes", "WORKER_EMBEDDED", "yes"},
+		{"embedded: a number", "WORKER_EMBEDDED", "1"},
+		{"embedded: wrong case", "WORKER_EMBEDDED", "TRUE"},
+
+		{"memory: negative", "WORKER_PDF_MEMORY_MB", "-1"},
+		{"memory: too large", "WORKER_PDF_MEMORY_MB", "2049"},
+		{"memory: not a number", "WORKER_PDF_MEMORY_MB", "lots"},
+		{"memory: decimal", "WORKER_PDF_MEMORY_MB", "1.5"},
+		{"memory: with a unit", "WORKER_PDF_MEMORY_MB", "128MB"},
 	}
 
 	for _, tc := range cases {

@@ -16,6 +16,7 @@ import (
 // Defaults of the limits. Each can be changed with an Option.
 const (
 	defaultBinary    = "pdftotext"
+	defaultPrlimit   = "prlimit"
 	defaultTimeout   = 30 * time.Second
 	defaultMaxPages  = 200
 	defaultMaxOutput = 4 * MaxTextChars // up to 4 bytes per character in UTF-8
@@ -40,18 +41,25 @@ type Pdftotext struct {
 	maxOutput int
 	maxInput  int64
 	tempDir   string
+
+	// prlimit is the full path of the prlimit program, or "" when there is no
+	// memory limit. memoryLimit is in bytes.
+	prlimit     string
+	memoryLimit int64
 }
 
 // Option customizes a Pdftotext.
 type Option func(*settings)
 
 type settings struct {
-	binary    string
-	timeout   time.Duration
-	maxPages  int
-	maxOutput int
-	maxInput  int64
-	tempDir   string
+	binary      string
+	timeout     time.Duration
+	maxPages    int
+	maxOutput   int
+	maxInput    int64
+	tempDir     string
+	prlimit     string
+	memoryLimit int64
 }
 
 // WithBinary sets the name or path of the program. Tests use it.
@@ -74,6 +82,15 @@ func WithMaxInput(n int64) Option { return func(s *settings) { s.maxInput = n } 
 // is the system folder. Tests use it to check that nothing is left behind.
 func WithTempDir(dir string) Option { return func(s *settings) { s.tempDir = dir } }
 
+// WithMemoryLimit sets the most memory, in bytes, that the program may use for
+// its data. 0 (the default) means no limit. The program then runs under the
+// prlimit program (Linux), and one that needs more is stopped by the system.
+// That stops a heavy PDF from using up the memory of the process around it.
+func WithMemoryLimit(bytes int64) Option { return func(s *settings) { s.memoryLimit = bytes } }
+
+// WithPrlimit sets the name or path of the prlimit program. Tests use it.
+func WithPrlimit(name string) Option { return func(s *settings) { s.prlimit = name } }
+
 // NewPdftotext looks for the program and builds the extractor. It returns
 // ErrToolNotFound if the program is not installed, so a missing tool is
 // noticed when the worker starts, not on the first document.
@@ -84,6 +101,7 @@ func NewPdftotext(opts ...Option) (*Pdftotext, error) {
 		maxPages:  defaultMaxPages,
 		maxOutput: defaultMaxOutput,
 		maxInput:  MaxInputBytes,
+		prlimit:   defaultPrlimit,
 	}
 	for _, opt := range opts {
 		opt(&s)
@@ -92,20 +110,33 @@ func NewPdftotext(opts ...Option) (*Pdftotext, error) {
 	if s.timeout <= 0 || s.maxPages < 1 || s.maxOutput < 1 || s.maxInput < 1 {
 		return nil, errors.New("extract: every limit must be greater than zero")
 	}
+	if s.memoryLimit < 0 {
+		return nil, errors.New("extract: the memory limit cannot be negative")
+	}
 
 	path, err := exec.LookPath(s.binary)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %q: %w", ErrToolNotFound, s.binary, err)
 	}
 
-	return &Pdftotext{
-		binary:    path,
-		timeout:   s.timeout,
-		maxPages:  s.maxPages,
-		maxOutput: s.maxOutput,
-		maxInput:  s.maxInput,
-		tempDir:   s.tempDir,
-	}, nil
+	p := &Pdftotext{
+		binary:      path,
+		timeout:     s.timeout,
+		maxPages:    s.maxPages,
+		maxOutput:   s.maxOutput,
+		maxInput:    s.maxInput,
+		tempDir:     s.tempDir,
+		memoryLimit: s.memoryLimit,
+	}
+
+	// The prlimit program is only needed when there is a limit to set.
+	if s.memoryLimit > 0 {
+		if p.prlimit, err = exec.LookPath(s.prlimit); err != nil {
+			return nil, fmt.Errorf("%w: %q (needed for the memory limit): %w", ErrToolNotFound, s.prlimit, err)
+		}
+	}
+
+	return p, nil
 }
 
 // Extract reads the PDF from r and returns its cleaned text.
@@ -137,14 +168,25 @@ func (p *Pdftotext) Extract(ctx context.Context, r io.Reader) (string, error) {
 
 	// The only variable argument is the path of the temporary file that we
 	// created ourselves. The numbers come from our own settings.
-	cmd := exec.CommandContext(runCtx, p.binary, //nolint:gosec // G204: see above, there is no shell and no user input in the arguments
+	args := []string{
 		"-q",            // no messages: they could echo the content
 		"-enc", "UTF-8", // always UTF-8, whatever the machine's language is
 		"-nopgbrk",                     // no page-break characters between pages
 		"-l", strconv.Itoa(p.maxPages), // last page to read
 		path,
 		"-", // write the text to the standard output
-	)
+	}
+
+	name := p.binary
+	if p.prlimit != "" {
+		// "prlimit --data=N -- pdftotext ..." sets the limit and then runs the
+		// tool in its place. A tool that needs more memory is stopped by the
+		// system, and the error is an ordinary one: the job is tried again.
+		args = append([]string{"--data=" + strconv.FormatInt(p.memoryLimit, 10), "--", p.binary}, args...)
+		name = p.prlimit
+	}
+
+	cmd := exec.CommandContext(runCtx, name, args...) //nolint:gosec // G204: see above, there is no shell and no user input in the arguments
 	cmd.Env = childEnv()
 	cmd.Stdout = out
 	cmd.WaitDelay = killWaitDelay // do not wait forever for a stuck program

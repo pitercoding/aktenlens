@@ -25,7 +25,9 @@ services:
 
   api:
     # Built from backend/Dockerfile (the build context is the backend/ folder).
+    # The worker service below uses the same image, so it is built once.
     build: ./backend
+    image: aktenlens-backend:dev
     container_name: aktenlens-api
     restart: unless-stopped
     environment:
@@ -50,11 +52,10 @@ services:
         condition: service_healthy
 
   worker:
-    # Built from backend/Dockerfile.worker: Debian with pdftotext, because the
-    # API image has no shell and no Poppler.
-    build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
+    # The same image as the API (it holds both programs), but running /worker.
+    build: ./backend
+    image: aktenlens-backend:dev
+    entrypoint: ["/worker"]
     container_name: aktenlens-worker
     restart: unless-stopped
     environment:
@@ -64,6 +65,8 @@ services:
       STORAGE_DIR: /data/uploads
       WORKER_CONCURRENCY: "2"
       WORKER_POLL_INTERVAL: 2s
+      # Cap of the memory of one pdftotext run, in MiB (8x what a 10 MiB PDF needs).
+      WORKER_PDF_MEMORY_MB: "128"
     volumes:
       - aktenlens-uploads:/data/uploads
     # The worker lets running jobs finish for up to 25 s after SIGTERM. Docker

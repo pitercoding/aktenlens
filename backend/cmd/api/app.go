@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"net"
 	"net/http"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/worker"
 )
 
 // newHandler assembles the whole API: every route, wrapped in the CSRF
@@ -43,4 +47,31 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 	// The protection wraps the whole mux, not each route: a route added later
 	// cannot forget it.
 	return protect(mux), nil
+}
+
+// serve runs the HTTP server and, when pool is not nil, the worker in the same
+// process (the embedded worker, for hosting with a single service). Both stop
+// together: when ctx ends (Ctrl+C, SIGTERM), or when the server fails by itself,
+// in which case the worker is stopped too and does not keep running alone.
+//
+// The two shutdowns run at the same time, not one after the other: the HTTP
+// server needs a few seconds and the worker up to its grace time, and the
+// platform kills the process 30 seconds after SIGTERM.
+func serve(ctx context.Context, srv *http.Server, ln net.Listener, pool *worker.Pool) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	if pool != nil {
+		wg.Go(func() { pool.Run(runCtx) })
+	}
+
+	err := platform.Serve(runCtx, srv, ln)
+
+	// Serve has returned: stop the worker (a no-op when ctx already ended) and
+	// wait for its running jobs, so the caller can close the database after.
+	cancel()
+	wg.Wait()
+
+	return err
 }

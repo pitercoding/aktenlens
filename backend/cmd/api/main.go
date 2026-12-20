@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -9,8 +10,12 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pitercoding/aktenlens/backend/internal/extract"
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
+	"github.com/pitercoding/aktenlens/backend/internal/worker"
 )
 
 // version is set at build time with -ldflags "-X main.version=<commit>".
@@ -40,6 +45,11 @@ func run() error {
 		log.Print("WARNING: COOKIE_SECURE=false, session cookies travel over plain HTTP. Never do this in production.")
 	}
 
+	workerCfg, err := worker.LoadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -60,6 +70,16 @@ func run() error {
 		return err
 	}
 
+	// The worker runs inside this process only when asked (WORKER_EMBEDDED=true).
+	// Otherwise cmd/worker runs it, as a separate program.
+	var jobPool *worker.Pool
+	if workerCfg.Embedded {
+		if jobPool, err = newEmbeddedWorker(workerCfg, pool, st); err != nil {
+			return err
+		}
+		log.Printf("Embedded worker enabled: %d workers", workerCfg.Concurrency)
+	}
+
 	// PORT is set by hosting platforms (Render); locally it falls back to 8080.
 	addr, err := platform.ListenAddr(os.Getenv("PORT"))
 	if err != nil {
@@ -75,5 +95,23 @@ func run() error {
 
 	log.Printf("Aktenlens API %s listening on %s", version, ln.Addr())
 
-	return platform.Serve(ctx, srv, ln)
+	return serve(ctx, srv, ln, jobPool)
+}
+
+// newEmbeddedWorker builds the worker that runs inside the API. Everything that
+// can be wrong is noticed now, at startup, and not on the first document.
+func newEmbeddedWorker(cfg worker.Config, db *pgxpool.Pool, st storage.Storage) (*worker.Pool, error) {
+	if st == nil {
+		return nil, errors.New("WORKER_EMBEDDED=true needs a storage: set STORAGE_DRIVER")
+	}
+
+	extractor, err := worker.NewPDFExtractor(cfg)
+	if errors.Is(err, extract.ErrToolNotFound) {
+		return nil, fmt.Errorf("%w (install poppler-utils; a memory limit also needs prlimit from util-linux)", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return worker.New(cfg, db, st, extractor)
 }
