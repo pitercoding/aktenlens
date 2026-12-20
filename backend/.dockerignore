@@ -4,3 +4,4 @@ bin/
 .golangci.yml
 Dockerfile
 .dockerignore
+Dockerfile.worker
