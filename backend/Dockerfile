@@ -38,12 +38,14 @@ RUN mkdir -p /data/uploads
 # ADR 0019. Debian 13 is the same family as the old image.
 FROM debian:trixie-slim
 
-# poppler-utils gives pdftotext. prlimit (to cap the memory of one extraction)
+# poppler-utils gives pdftotext. ca-certificates is needed to trust the HTTPS of
+# R2 (and any other TLS service): the distroless image had it, Debian slim does
+# not, and --no-install-recommends would skip it. prlimit (to cap the memory of one extraction)
 # is already part of the base image (util-linux). --no-install-recommends and the
 # cleanup of the package lists keep the image small. Then a user with no login
 # and no shell, with the id 65532 that "nonroot" had in the distroless image.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends poppler-utils \
+    && apt-get install -y --no-install-recommends ca-certificates poppler-utils \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 65532 nonroot \
     && useradd --uid 65532 --gid 65532 --no-create-home --shell /usr/sbin/nologin nonroot

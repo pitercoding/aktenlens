@@ -94,6 +94,14 @@ jobs:
       - name: Build the image
         run: docker build -t aktenlens-api:ci backend
 
+      # The image must trust public HTTPS certificates (R2 uses one), and must
+      # have both tools the worker runs. Distroless had them; Debian slim needs
+      # them installed, and a missing one only shows up in production.
+      - name: Check the image has the CA certificates and the tools
+        run: |
+          docker run --rm --entrypoint /bin/sh aktenlens-api:ci -c \
+            'test -s /etc/ssl/certs/ca-certificates.crt && command -v pdftotext && command -v prlimit'
+
       # Fail only on CRITICAL vulnerabilities that already have a fix.
       - name: Scan the image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
