@@ -36,10 +36,12 @@ services:
       # The local Compose stack is plain HTTP (no HTTPS), and browsers do not
       # keep a Secure cookie there. In production this stays unset (= true).
       COOKIE_SECURE: "false"
-      # Development only: files live inside the container and vanish when it
-      # is recreated. Production will use Cloudflare R2.
+      # Development only: files live in a Docker volume shared with the worker
+      # (the worker must read what the API saves). Production uses Cloudflare R2.
       STORAGE_DRIVER: local
-      STORAGE_DIR: /tmp/uploads
+      STORAGE_DIR: /data/uploads
+    volumes:
+      - aktenlens-uploads:/data/uploads
     ports:
       # Bound to 127.0.0.1 so only this machine can reach the API.
       - "127.0.0.1:8080:8080"
@@ -47,5 +49,30 @@ services:
       postgres:
         condition: service_healthy
 
+  worker:
+    # Built from backend/Dockerfile.worker: Debian with pdftotext, because the
+    # API image has no shell and no Poppler.
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    container_name: aktenlens-worker
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      # The same storage as the API: it reads the files that the API saved.
+      STORAGE_DRIVER: local
+      STORAGE_DIR: /data/uploads
+      WORKER_CONCURRENCY: "2"
+      WORKER_POLL_INTERVAL: 2s
+    volumes:
+      - aktenlens-uploads:/data/uploads
+    # The worker lets running jobs finish for up to 25 s after SIGTERM. Docker
+    # kills a container after 10 s by default, which would cut them short.
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   aktenlens-postgres-data:
+  aktenlens-uploads:

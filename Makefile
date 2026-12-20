@@ -34,7 +34,7 @@ worker: ## Run the background worker (needs pdftotext and a storage in .env)
 	@echo "==> Running the worker..."
 	cd $(BACKEND_DIR) && go run ./cmd/worker
 
-dev: ## Start everything in Docker (PostgreSQL + API)
+dev: ## Start everything in Docker (PostgreSQL + API + worker)
 	@echo "==> Starting the full stack in Docker..."
 	docker compose up --build
 

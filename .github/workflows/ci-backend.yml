@@ -101,3 +101,16 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+
+      # The worker image has pdftotext and runs untrusted files, so it is
+      # built and scanned in the same way.
+      - name: Build the worker image
+        run: docker build -f backend/Dockerfile.worker -t aktenlens-worker:ci backend
+
+      - name: Scan the worker image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: aktenlens-worker:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

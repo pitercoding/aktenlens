@@ -24,11 +24,20 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
     -o /out/api ./cmd/api
 
+# The folder of the "local" storage (development). Made here so that the runtime
+# image, which has no shell, can copy it with the right owner (see below).
+RUN mkdir -p /data/uploads
+
 # ---------- Stage 2: runtime ----------
 # distroless: no shell, no package manager. "nonroot" runs as uid 65532.
 FROM gcr.io/distroless/static-debian13:nonroot
 
 COPY --from=build /out/api /api
+
+# A new Docker volume copies the owner of this folder, so the API (user 65532)
+# can write to it, and so can the worker, which uses the same id. Unused in
+# production, where the files live in R2.
+COPY --from=build --chown=65532:65532 /data/uploads /data/uploads
 
 # Documentation only: the API listens on 8080 (set in cmd/api/main.go).
 EXPOSE 8080
