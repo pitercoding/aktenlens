@@ -194,6 +194,30 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 	return items, nil
 }
 
+const markDocumentAnalyzed = `-- name: MarkDocumentAnalyzed :execrows
+UPDATE documents
+SET status = 'analyzed'
+WHERE tenant_id = $1
+    AND id = $2
+    AND status = 'text_extracted'
+`
+
+type MarkDocumentAnalyzedParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+// The worker moves a document from "text_extracted" to "analyzed". Like the
+// other steps: tenant-scoped, only from the right status, and the rows changed
+// say if the step really happened (1) or not (0).
+func (q *Queries) MarkDocumentAnalyzed(ctx context.Context, arg MarkDocumentAnalyzedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDocumentAnalyzed, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markDocumentFailed = `-- name: MarkDocumentFailed :execrows
 UPDATE documents
 SET status = 'failed'
