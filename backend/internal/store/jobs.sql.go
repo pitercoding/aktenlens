@@ -218,6 +218,39 @@ func (q *Queries) ReapStaleJobs(ctx context.Context, staleBefore time.Time) (int
 	return result.RowsAffected(), nil
 }
 
+const requeueJob = `-- name: RequeueJob :execrows
+UPDATE jobs
+SET status = 'queued',
+    attempts = 0,
+    run_after = NOW(),
+    locked_at = NULL,
+    last_error = NULL,
+    updated_at = NOW()
+WHERE tenant_id = $1
+    AND document_id = $2
+    AND kind = $3
+    AND status IN ('succeeded', 'dead')
+`
+
+type RequeueJobParams struct {
+	TenantID   uuid.UUID
+	DocumentID uuid.UUID
+	Kind       string
+}
+
+// Start a finished job over (reprocess). The row is reused, not copied: a
+// document has one job per kind, so "the job of this document is dead" always
+// means this document. Only a job that is done (succeeded) or gave up (dead)
+// can be restarted: a queued or running one is left alone, and 0 rows changed
+// tells the caller so. Tenant-scoped.
+func (q *Queries) RequeueJob(ctx context.Context, arg RequeueJobParams) (int64, error) {
+	result, err := q.db.Exec(ctx, requeueJob, arg.TenantID, arg.DocumentID, arg.Kind)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const retryJob = `-- name: RetryJob :execrows
 UPDATE jobs
 SET status = 'queued',
