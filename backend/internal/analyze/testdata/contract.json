@@ -1,0 +1,9 @@
+{
+  "doc_type": "contract",
+  "parties": ["Acme GmbH", "Beta AG"],
+  "amount_cents": 1250000,
+  "currency": "EUR",
+  "start_date": "2026-01-01",
+  "end_date": "2026-12-31",
+  "notice_period_days": 90
+}
