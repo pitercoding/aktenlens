@@ -46,6 +46,7 @@ type documentService interface {
 	Get(ctx context.Context, tenantID, id uuid.UUID) (Document, error)
 	List(ctx context.Context, in ListInput) (Page, error)
 	Delete(ctx context.Context, in DeleteInput) error
+	Reprocess(ctx context.Context, in ReprocessInput) (Document, error)
 	DownloadURL(ctx context.Context, tenantID, id uuid.UUID) (Download, error)
 }
 
@@ -65,7 +66,7 @@ func NewHandler(authn authenticator, docs documentService) *Handler {
 }
 
 // RegisterRoutes attaches the document routes to mux. Every route needs a
-// session. Any member may upload.
+// session. Any member may upload; reprocessing is for admins and owners.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	signedIn := func(next http.HandlerFunc) http.Handler {
 		return auth.RequireAuth(h.authn)(next)
@@ -76,6 +77,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/documents/{id}", signedIn(h.handleGet))
 	mux.Handle("DELETE /api/v1/documents/{id}", signedIn(h.handleDelete))
 	mux.Handle("GET /api/v1/documents/{id}/download", signedIn(h.handleDownload))
+	mux.Handle("POST /api/v1/documents/{id}/reprocess", signedIn(h.handleReprocess))
 }
 
 // documentResponse is what the API shows about a document. There is no storage
@@ -262,6 +264,51 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		platform.WriteProblem(w, http.StatusForbidden, "you do not have permission to do this")
 	default:
 		log.Printf("document: delete failed: %v", err)
+		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+	}
+}
+
+// handleReprocess sends a stuck document through the pipeline again and answers
+// 202 Accepted with the document: the work happens later, in the worker. As in
+// handleGet, a document of another tenant, an unknown id and a bad id are all
+// the same 404; only a document of the caller's own tenant can answer 403 or 409.
+func (h *Handler) handleReprocess(w http.ResponseWriter, r *http.Request) {
+	account, ok := auth.AccountFrom(r.Context())
+	if !ok {
+		// Cannot happen behind RequireAuth: fail closed.
+		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+
+		return
+	}
+
+	// Who and where come from the session. Never from the request.
+	doc, err := h.docs.Reprocess(r.Context(), ReprocessInput{
+		TenantID: account.TenantID,
+		UserID:   account.UserID,
+		Role:     account.Role,
+		ID:       id,
+	})
+
+	switch {
+	case err == nil:
+		platform.WriteJSON(w, http.StatusAccepted, toResponse(doc))
+	case errors.Is(err, ErrNotFound):
+		platform.WriteProblem(w, http.StatusNotFound, "document not found")
+	case errors.Is(err, ErrForbidden):
+		platform.WriteProblem(w, http.StatusForbidden, "you do not have permission to do this")
+	case errors.Is(err, ErrInProgress):
+		platform.WriteProblem(w, http.StatusConflict, "the document is already being processed")
+	case errors.Is(err, ErrNotReprocessable):
+		platform.WriteProblem(w, http.StatusConflict, "the document cannot be reprocessed in its current status")
+	default:
+		log.Printf("document: reprocess failed: %v", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 	}
 }

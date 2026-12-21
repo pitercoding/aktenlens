@@ -94,3 +94,21 @@ SET status = CASE
     updated_at = NOW()
 WHERE status = 'running'
     AND locked_at < sqlc.arg(stale_before)::timestamptz;
+
+-- Start a finished job over (reprocess). The row is reused, not copied: a
+-- document has one job per kind, so "the job of this document is dead" always
+-- means this document. Only a job that is done (succeeded) or gave up (dead)
+-- can be restarted: a queued or running one is left alone, and 0 rows changed
+-- tells the caller so. Tenant-scoped.
+-- name: RequeueJob :execrows
+UPDATE jobs
+SET status = 'queued',
+    attempts = 0,
+    run_after = NOW(),
+    locked_at = NULL,
+    last_error = NULL,
+    updated_at = NOW()
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND document_id = sqlc.arg(document_id)
+    AND kind = sqlc.arg(kind)
+    AND status IN ('succeeded', 'dead');

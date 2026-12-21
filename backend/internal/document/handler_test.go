@@ -352,6 +352,10 @@ func (failingService) Delete(context.Context, document.DeleteInput) error {
 	return errors.New(secretDetail)
 }
 
+func (failingService) Reprocess(context.Context, document.ReprocessInput) (document.Document, error) {
+	return document.Document{}, errors.New(secretDetail)
+}
+
 func (failingService) DownloadURL(context.Context, uuid.UUID, uuid.UUID) (document.Download, error) {
 	return document.Download{}, errors.New(secretDetail)
 }

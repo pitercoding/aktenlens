@@ -239,3 +239,27 @@ func (q *Queries) MarkDocumentTextExtracted(ctx context.Context, arg MarkDocumen
 	}
 	return result.RowsAffected(), nil
 }
+
+const resetFailedDocument = `-- name: ResetFailedDocument :execrows
+UPDATE documents
+SET status = 'uploaded'
+WHERE tenant_id = $1
+    AND id = $2
+    AND status = 'failed'
+`
+
+type ResetFailedDocumentParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+// Reprocess: a failed document goes back to the start of the pipeline. Only
+// from "failed", so a document that is moving forward is never sent back.
+// Tenant-scoped.
+func (q *Queries) ResetFailedDocument(ctx context.Context, arg ResetFailedDocumentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resetFailedDocument, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

@@ -26,6 +26,10 @@ import (
 const (
 	ActionUpload = "document.upload"
 	ActionDelete = "document.delete"
+
+	// ActionReprocess is written when an admin sends a document through the
+	// pipeline again.
+	ActionReprocess = "document.reprocess"
 )
 
 // ErrNotFound means there is no such document in the caller's tenant. A
@@ -62,6 +66,18 @@ var ErrDownloadUnsupported = errors.New("document: this storage cannot give out 
 // ErrForbidden means the caller may not do this to a document of their own
 // tenant: a member deleting someone else's upload.
 var ErrForbidden = errors.New("document: not allowed")
+
+// Reprocess refusals. Both are for a document of the caller's own tenant, so
+// the handler answers 409 Conflict.
+var (
+	// ErrInProgress means the document is already waiting for a worker or being
+	// processed. Asking again is harmless, and it does nothing.
+	ErrInProgress = errors.New("document: already being processed")
+
+	// ErrNotReprocessable means the document is not stuck: it already moved past
+	// the first step, so there is nothing to repair.
+	ErrNotReprocessable = errors.New("document: cannot be reprocessed in its current status")
+)
 
 // ErrDuplicate means the tenant already has a document with the same content
 // (same SHA-256). To upload again, the other one must be deleted first.
@@ -455,4 +471,123 @@ func isDuplicate(err error) bool {
 	var pgErr *pgconn.PgError
 
 	return errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == duplicateContent
+}
+
+// ReprocessInput says who asks to reprocess which document. All of it comes from
+// the session and the URL, never from the request body.
+type ReprocessInput struct {
+	TenantID uuid.UUID
+	UserID   uuid.UUID
+	Role     tenant.Role
+	ID       uuid.UUID
+}
+
+// Reprocess sends a stuck document through the pipeline again. Only an admin or
+// an owner may do it, and only for a document that failed, or that is still
+// "uploaded" with no live job (a job the stale-job reaper gave up on, or a
+// document from before the queue existed).
+//
+// The job row is restarted, not duplicated, so a document always has one job
+// and "its job is dead" is never about an older run. Everything happens in one
+// transaction with the audit entry. Two simultaneous requests are safe: the
+// second one waits for the row lock of the first, finds the job queued and
+// answers ErrInProgress.
+func (s *Service) Reprocess(ctx context.Context, in ReprocessInput) (Document, error) {
+	// Fail closed: an unknown role can do nothing.
+	if !in.Role.AtLeast(tenant.RoleMember) {
+		return Document{}, ErrForbidden
+	}
+
+	// Tenant-scoped, so another tenant's document is ErrNotFound, never
+	// ErrForbidden, and a member cannot use the 403 to find out what exists.
+	if _, err := s.Get(ctx, in.TenantID, in.ID); err != nil {
+		return Document{}, err
+	}
+
+	if !in.Role.AtLeast(tenant.RoleAdmin) {
+		return Document{}, ErrForbidden
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Document{}, fmt.Errorf("document: reprocess: %w", err)
+	}
+	// After a successful Commit, Rollback does nothing.
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	q := store.New(tx)
+
+	// Read again inside the transaction: the status may have changed since Get.
+	row, err := q.GetDocument(ctx, store.GetDocumentParams{TenantID: in.TenantID, ID: in.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Document{}, ErrNotFound
+	}
+	if err != nil {
+		return Document{}, fmt.Errorf("document: reprocess: %w", err)
+	}
+
+	if row.Status != "failed" && row.Status != "uploaded" {
+		return Document{}, ErrNotReprocessable
+	}
+
+	if err := requeueExtraction(ctx, q, in); err != nil {
+		return Document{}, err
+	}
+
+	if _, err := q.ResetFailedDocument(ctx, store.ResetFailedDocumentParams{TenantID: in.TenantID, ID: in.ID}); err != nil {
+		return Document{}, fmt.Errorf("document: reprocess: reset: %w", err)
+	}
+
+	err = q.CreateAuditEntry(ctx, store.CreateAuditEntryParams{
+		TenantID: in.TenantID,
+		UserID:   &in.UserID,
+		Action:   ActionReprocess,
+		TargetID: &in.ID,
+	})
+	if err != nil {
+		return Document{}, fmt.Errorf("document: reprocess: audit: %w", err)
+	}
+
+	row, err = q.GetDocument(ctx, store.GetDocumentParams{TenantID: in.TenantID, ID: in.ID})
+	if err != nil {
+		return Document{}, fmt.Errorf("document: reprocess: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Document{}, fmt.Errorf("document: reprocess: %w", err)
+	}
+
+	return fromRow(row), nil
+}
+
+// requeueExtraction makes sure the document has a queued extract_text job: it
+// restarts a finished one, or creates one if there is none (a document from
+// before the queue). A job that is already queued or running is ErrInProgress.
+func requeueExtraction(ctx context.Context, q *store.Queries, in ReprocessInput) error {
+	restarted, err := q.RequeueJob(ctx, store.RequeueJobParams{
+		TenantID:   in.TenantID,
+		DocumentID: in.ID,
+		Kind:       jobs.KindExtractText,
+	})
+	if err != nil {
+		return fmt.Errorf("document: reprocess: requeue: %w", err)
+	}
+	if restarted > 0 {
+		return nil
+	}
+
+	created, err := jobs.Enqueue(ctx, q, jobs.EnqueueInput{
+		TenantID:   in.TenantID,
+		DocumentID: in.ID,
+		Kind:       jobs.KindExtractText,
+	})
+	if err != nil {
+		return fmt.Errorf("document: reprocess: %w", err)
+	}
+	if !created {
+		// The job exists and is not finished: someone else is on it.
+		return ErrInProgress
+	}
+
+	return nil
 }

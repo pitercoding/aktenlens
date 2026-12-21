@@ -78,3 +78,13 @@ SET status = 'failed'
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND id = sqlc.arg(id)
     AND status <> 'failed';
+
+-- Reprocess: a failed document goes back to the start of the pipeline. Only
+-- from "failed", so a document that is moving forward is never sent back.
+-- Tenant-scoped.
+-- name: ResetFailedDocument :execrows
+UPDATE documents
+SET status = 'uploaded'
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND id = sqlc.arg(id)
+    AND status = 'failed';
