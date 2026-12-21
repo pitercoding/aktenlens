@@ -38,6 +38,21 @@ type DocumentText struct {
 	CreatedAt  time.Time
 }
 
+type Extraction struct {
+	DocumentID       uuid.UUID
+	TenantID         uuid.UUID
+	DocType          string
+	Parties          []byte
+	AmountCents      *int64
+	Currency         *string
+	StartDate        *time.Time
+	EndDate          *time.Time
+	NoticePeriodDays *int32
+	Raw              []byte
+	Model            string
+	CreatedAt        time.Time
+}
+
 type Job struct {
 	ID             uuid.UUID
 	TenantID       uuid.UUID
@@ -52,6 +67,14 @@ type Job struct {
 	IdempotencyKey string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+}
+
+type LlmUsage struct {
+	TenantID     uuid.UUID
+	Day          time.Time
+	Calls        int32
+	InputTokens  int64
+	OutputTokens int64
 }
 
 type Membership struct {

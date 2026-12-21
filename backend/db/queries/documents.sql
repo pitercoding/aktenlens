@@ -88,3 +88,13 @@ SET status = 'uploaded'
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND id = sqlc.arg(id)
     AND status = 'failed';
+
+-- The worker moves a document from "text_extracted" to "analyzed". Like the
+-- other steps: tenant-scoped, only from the right status, and the rows changed
+-- say if the step really happened (1) or not (0).
+-- name: MarkDocumentAnalyzed :execrows
+UPDATE documents
+SET status = 'analyzed'
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND id = sqlc.arg(id)
+    AND status = 'text_extracted';
