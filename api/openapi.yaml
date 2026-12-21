@@ -3,11 +3,15 @@ openapi: 3.1.0
 info:
   title: Aktenlens API
   version: 0.1.0
-  summary: Accounts, sessions and tenants (phase 1).
+  summary: Accounts, sessions, tenants and documents with background text extraction.
   description: |
     Aktenlens is a multi-tenant document intelligence service. This contract
     covers sign-up, sign-in, sessions, roles, the members of a tenant and
-    uploading, reading, listing, downloading and deleting documents.
+    uploading, reading, listing, downloading, deleting and reprocessing
+    documents. After an upload, a background worker extracts the text of the
+    PDF; the `status` of the document shows how far it got (see
+    `DocumentStatus`). Reading the extracted text is not part of this contract
+    yet.
 
     ## Conventions
 
@@ -50,7 +54,8 @@ tags:
   - name: Documents
     description: |
       PDF files of the caller's own tenant. These endpoints exist only when the
-      server has file storage configured; otherwise they answer `404`.
+      server has file storage configured; otherwise they answer `404`. Their
+      text is extracted in the background, a few seconds after the upload.
 
 paths:
   /healthz:
@@ -289,8 +294,10 @@ paths:
         bytes). The same file (same content) cannot be uploaded twice in one
         tenant. The tenant and the uploader come from the session.
 
-        The answer is `202 Accepted`: the file is stored and will be analyzed
-        in a later step, so `status` starts as `uploaded`.
+        The answer is `202 Accepted`: the file is stored and a background job
+        was queued in the same step, so `status` starts as `uploaded`. Poll
+        `getDocument` to follow it: it becomes `text_extracted`, or `failed`
+        if the PDF cannot be read (for example, it is encrypted or damaged).
       security:
         - sessionCookie: []
       requestBody:
@@ -608,6 +615,101 @@ paths:
                 status: 501
                 detail: downloads are not available on this server
 
+  /api/v1/documents/{id}/reprocess:
+    post:
+      tags: [Documents]
+      operationId: reprocessDocument
+      summary: Process a document again
+      description: |
+        Sends a stuck document through the background pipeline again. Only an
+        `admin` or the `owner` can do it. The call returns at once with
+        `202 Accepted`; the work is done later by the worker, so poll
+        `getDocument` for the result.
+
+        It works for a document that is `failed`, and for one that is still
+        `uploaded` but has no job that is alive (the worker gave up, or the
+        document is older than the queue). A `failed` document goes back to
+        `uploaded` in the answer. Each call is written to the audit log.
+
+        It answers `409` when the document is already waiting for a worker or
+        being processed (asking twice is safe: only the first call starts
+        work), and when it is not stuck (`text_extracted` or later: there is
+        nothing to repair).
+
+        A document that does not exist, one that belongs to another tenant and
+        an `id` that is not a UUID all answer the same `404`. Only a document
+        of the caller's own tenant can answer `403` or `409`.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "202":
+          description: The document was queued again. `status` is `uploaded`.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: |
+            The request was started by another website, or the caller is a
+            `member` (reprocessing is for admins and owners).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Forbidden
+                status: 403
+                detail: you do not have permission to do this
+        "404":
+          description: There is no such document in the caller's tenant.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Not Found
+                status: 404
+                detail: document not found
+        "409":
+          description: |
+            The document is already being processed, or it is not in a status
+            that can be reprocessed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                inProgress:
+                  summary: Already waiting for a worker, or running
+                  value:
+                    type: about:blank
+                    title: Conflict
+                    status: 409
+                    detail: the document is already being processed
+                notStuck:
+                  summary: Past the first step, nothing to repair
+                  value:
+                    type: about:blank
+                    title: Conflict
+                    status: 409
+                    detail: the document cannot be reprocessed in its current status
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -770,7 +872,13 @@ components:
     DocumentStatus:
       type: string
       enum: [uploaded, text_extracted, analyzed, ready, failed]
-      description: Where the document is in the processing pipeline. A new upload is `uploaded`.
+      description: |
+        Where the document is in the processing pipeline. A new upload is
+        `uploaded`. A background worker then moves it to `text_extracted`, or
+        to `failed` when the PDF cannot be read or the job gave up after its
+        retries. `failed` can be undone with `reprocessDocument`. `analyzed`
+        and `ready` are reserved for the AI analysis, which comes in a later
+        phase: no document reaches them yet.
 
     DownloadLink:
       type: object
