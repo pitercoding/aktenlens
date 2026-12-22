@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/extract"
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
@@ -50,6 +51,14 @@ func run() error {
 		return err
 	}
 
+	// The AI settings matter only when the worker runs inside this process.
+	var llmCfg analyze.Config
+	if workerCfg.Embedded {
+		if llmCfg, err = analyze.LoadConfig(os.Getenv); err != nil {
+			return err
+		}
+	}
+
 	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -74,10 +83,11 @@ func run() error {
 	// Otherwise cmd/worker runs it, as a separate program.
 	var jobPool *worker.Pool
 	if workerCfg.Embedded {
-		if jobPool, err = newEmbeddedWorker(workerCfg, pool, st); err != nil {
+		if jobPool, err = newEmbeddedWorker(workerCfg, llmCfg, pool, st); err != nil {
 			return err
 		}
-		log.Printf("Embedded worker enabled: %d workers", workerCfg.Concurrency)
+		// Only the name of the provider: never the whole config (it has the key).
+		log.Printf("Embedded worker enabled: %d workers, AI provider %q", workerCfg.Concurrency, llmCfg.Provider)
 	}
 
 	// PORT is set by hosting platforms (Render); locally it falls back to 8080.
@@ -100,9 +110,14 @@ func run() error {
 
 // newEmbeddedWorker builds the worker that runs inside the API. Everything that
 // can be wrong is noticed now, at startup, and not on the first document.
-func newEmbeddedWorker(cfg worker.Config, db *pgxpool.Pool, st storage.Storage) (*worker.Pool, error) {
+func newEmbeddedWorker(cfg worker.Config, llm analyze.Config, db *pgxpool.Pool, st storage.Storage) (*worker.Pool, error) {
 	if st == nil {
 		return nil, errors.New("WORKER_EMBEDDED=true needs a storage: set STORAGE_DRIVER")
+	}
+
+	analyzer, budget, err := worker.NewAnalysis(llm, db)
+	if err != nil {
+		return nil, err
 	}
 
 	extractor, err := worker.NewPDFExtractor(cfg)
@@ -113,5 +128,5 @@ func newEmbeddedWorker(cfg worker.Config, db *pgxpool.Pool, st storage.Storage) 
 		return nil, err
 	}
 
-	return worker.New(cfg, db, st, extractor)
+	return worker.New(cfg, db, st, extractor, analyzer, budget)
 }

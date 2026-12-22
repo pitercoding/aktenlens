@@ -8,15 +8,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/document"
 	"github.com/pitercoding/aktenlens/backend/internal/extract"
+	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
 	"github.com/pitercoding/aktenlens/backend/internal/tenant"
 	"github.com/pitercoding/aktenlens/backend/internal/worker"
 )
 
+// budgetFor is a daily budget of 20 calls per tenant, on the world's database.
+func budgetFor(t *testing.T, w *world) *analyze.Budget {
+	t.Helper()
+
+	budget, err := analyze.NewBudget(w.pool, 20)
+	if err != nil {
+		t.Fatalf("new budget: %v", err)
+	}
+
+	return budget
+}
+
 // The whole path of a document: the upload saves it and queues a job, the
-// worker takes the job, extracts the text and moves the document forward.
+// worker takes the job, extracts the text, queues the analysis, analyzes it and
+// moves the document forward to "analyzed".
 func TestNewBuildsAWorkerThatProcessesAnUpload(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t)
@@ -36,7 +51,8 @@ func TestNewBuildsAWorkerThatProcessesAnUpload(t *testing.T) {
 		t.Fatalf("a new document is uploaded, got %q", doc.Status)
 	}
 
-	p, err := worker.New(worker.Config{Concurrency: 2, PollInterval: 10 * time.Millisecond}, w.pool, w.files, w.extractor)
+	p, err := worker.New(worker.Config{Concurrency: 2, PollInterval: 10 * time.Millisecond},
+		w.pool, w.files, w.extractor, analyze.NewFake(), budgetFor(t, w))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -44,8 +60,8 @@ func TestNewBuildsAWorkerThatProcessesAnUpload(t *testing.T) {
 	cancel, done := run(p)
 	defer cancel()
 
-	eventually(t, "the document to reach text_extracted", func() bool {
-		return w.status(t, doc.ID) == "text_extracted"
+	eventually(t, "the document to reach analyzed", func() bool {
+		return w.status(t, doc.ID) == "analyzed"
 	})
 
 	text, err := w.q.GetDocumentText(ctx, store.GetDocumentTextParams{TenantID: w.tenantID, DocumentID: doc.ID})
@@ -53,8 +69,60 @@ func TestNewBuildsAWorkerThatProcessesAnUpload(t *testing.T) {
 		t.Fatalf("expected the text to be saved, got %+v (err %v)", text, err)
 	}
 
+	got, err := w.q.GetExtraction(ctx, store.GetExtractionParams{TenantID: w.tenantID, DocumentID: doc.ID})
+	if err != nil || got.DocType != "contract" || got.Model != "fake-model" {
+		t.Fatalf("expected the extraction to be saved, got %+v (err %v)", got, err)
+	}
+
+	// Both jobs of the document are finished, and the AI was paid once.
+	var succeeded int
+	err = w.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE document_id = $1 AND status = 'succeeded'`, doc.ID).Scan(&succeeded)
+	if err != nil || succeeded != 2 {
+		t.Fatalf("expected 2 succeeded jobs, got %d (err %v)", succeeded, err)
+	}
+
 	cancel()
 	waitDone(t, done)
+}
+
+// A bad answer from the AI ends the document as failed, and the text that was
+// already extracted stays (a reprocess does not need to read the PDF again).
+func TestAWorkerFailsTheDocumentWhenTheAnswerIsBad(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+
+	doc, err := document.NewService(w.pool, w.files).Upload(ctx, document.UploadInput{
+		TenantID: w.tenantID, UserID: w.userID, Filename: "contract.pdf",
+		Content: strings.NewReader("%PDF-1.4 fictional contract"),
+	})
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	ai := analyze.NewFake()
+	ai.Err = analyze.ErrInvalidResult
+
+	p, err := worker.New(worker.Config{Concurrency: 1, PollInterval: 10 * time.Millisecond},
+		w.pool, w.files, w.extractor, ai, budgetFor(t, w))
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+
+	cancel, done := run(p)
+	defer cancel()
+
+	eventually(t, "the document to fail", func() bool { return w.status(t, doc.ID) == "failed" })
+	cancel()
+	waitDone(t, done)
+
+	if _, ok := w.text(t, doc.ID); !ok {
+		t.Fatal("the extracted text must stay")
+	}
+	var status string
+	err = w.pool.QueryRow(ctx, `SELECT status FROM jobs WHERE document_id = $1 AND kind = $2`, doc.ID, jobs.KindAnalyze).Scan(&status)
+	if err != nil || status != "dead" {
+		t.Fatalf("expected the analyze job to be dead, got %q (err %v)", status, err)
+	}
 }
 
 // The worker reads files from the storage. Without one, it cannot do its job,
@@ -62,11 +130,66 @@ func TestNewBuildsAWorkerThatProcessesAnUpload(t *testing.T) {
 func TestNewNeedsStorage(t *testing.T) {
 	w := newWorld(t)
 
-	_, err := worker.New(worker.Config{Concurrency: 1, PollInterval: time.Second}, w.pool, nil, &extract.Fake{})
+	_, err := worker.New(worker.Config{Concurrency: 1, PollInterval: time.Second},
+		w.pool, nil, &extract.Fake{}, analyze.NewFake(), budgetFor(t, w))
 
 	if err == nil {
 		t.Fatal("expected an error")
 	}
+}
+
+// Without the AI or its budget, every analyze job would fail. The worker must
+// refuse to start, like it does without a storage.
+func TestNewNeedsTheAnalysisParts(t *testing.T) {
+	w := newWorld(t)
+	cfg := worker.Config{Concurrency: 1, PollInterval: time.Second}
+
+	if _, err := worker.New(cfg, w.pool, w.files, &extract.Fake{}, nil, budgetFor(t, w)); err == nil {
+		t.Fatal("expected an error without an AI extractor")
+	}
+	if _, err := worker.New(cfg, w.pool, w.files, &extract.Fake{}, analyze.NewFake(), nil); err == nil {
+		t.Fatal("expected an error without a budget")
+	}
+}
+
+// NewAnalysis is the one place that builds the AI parts from the settings, so
+// the API and the worker program cannot drift apart.
+func TestNewAnalysis(t *testing.T) {
+	w := newWorld(t)
+
+	t.Run("the fake provider", func(t *testing.T) {
+		ai, budget, err := worker.NewAnalysis(analyze.Config{Provider: analyze.ProviderFake, DailyCallLimit: 5}, w.pool)
+		if err != nil || budget == nil {
+			t.Fatalf("unexpected result: budget %v, err %v", budget, err)
+		}
+		if _, ok := ai.(*analyze.Fake); !ok {
+			t.Fatalf("expected a *Fake, got %T", ai)
+		}
+	})
+
+	t.Run("OpenAI", func(t *testing.T) {
+		cfg := analyze.Config{
+			Provider: analyze.ProviderOpenAI, OpenAIKey: "k", Model: "m",
+			BaseURL: "https://example.test", Timeout: time.Second, MaxInputChars: 1000, DailyCallLimit: 5,
+		}
+
+		ai, _, err := worker.NewAnalysis(cfg, w.pool)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, ok := ai.(*analyze.OpenAI); !ok {
+			t.Fatalf("expected a *OpenAI, got %T", ai)
+		}
+	})
+
+	t.Run("a setting that cannot work is refused at startup", func(t *testing.T) {
+		if _, _, err := worker.NewAnalysis(analyze.Config{Provider: analyze.ProviderOpenAI}, w.pool); err == nil {
+			t.Fatal("expected an error for OpenAI with no key")
+		}
+		if _, _, err := worker.NewAnalysis(analyze.Config{Provider: analyze.ProviderFake, DailyCallLimit: -1}, w.pool); err == nil {
+			t.Fatal("expected an error for a negative limit")
+		}
+	})
 }
 
 // With no memory limit the extractor is the plain one. A limit needs prlimit,
@@ -112,7 +235,7 @@ func TestReprocessedDocumentIsProcessedAgain(t *testing.T) {
 	}
 
 	// First run: the PDF cannot be read, so the job is dead and the document failed.
-	broken, err := worker.New(cfg, w.pool, w.files, &extract.Fake{Err: extract.ErrUnreadablePDF})
+	broken, err := worker.New(cfg, w.pool, w.files, &extract.Fake{Err: extract.ErrUnreadablePDF}, analyze.NewFake(), budgetFor(t, w))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -132,13 +255,13 @@ func TestReprocessedDocumentIsProcessedAgain(t *testing.T) {
 	}
 
 	// Second run: it works this time.
-	fixed, err := worker.New(cfg, w.pool, w.files, &extract.Fake{Text: "SERVICE AGREEMENT"})
+	fixed, err := worker.New(cfg, w.pool, w.files, &extract.Fake{Text: "SERVICE AGREEMENT"}, analyze.NewFake(), budgetFor(t, w))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
 	cancel, done = run(fixed)
 	defer cancel()
-	eventually(t, "the document to be extracted", func() bool { return w.status(t, doc.ID) == "text_extracted" })
+	eventually(t, "the document to be analyzed", func() bool { return w.status(t, doc.ID) == "analyzed" })
 	cancel()
 	waitDone(t, done)
 
