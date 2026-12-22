@@ -36,6 +36,29 @@ func (q *Queries) GetDocumentText(ctx context.Context, arg GetDocumentTextParams
 	return i, err
 }
 
+const hasDocumentText = `-- name: HasDocumentText :one
+SELECT EXISTS (
+        SELECT 1
+        FROM document_texts
+        WHERE tenant_id = $1
+            AND document_id = $2
+    )
+`
+
+type HasDocumentTextParams struct {
+	TenantID   uuid.UUID
+	DocumentID uuid.UUID
+}
+
+// Whether the text of a document was extracted (an empty text counts: the
+// extraction ran). It does not load the text, which can be big. Tenant-scoped.
+func (q *Queries) HasDocumentText(ctx context.Context, arg HasDocumentTextParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasDocumentText, arg.TenantID, arg.DocumentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const upsertDocumentText = `-- name: UpsertDocumentText :execrows
 INSERT INTO document_texts (document_id, tenant_id, content)
 VALUES (

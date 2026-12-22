@@ -23,3 +23,13 @@ SELECT *
 FROM document_texts
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND document_id = sqlc.arg(document_id);
+
+-- Whether the text of a document was extracted (an empty text counts: the
+-- extraction ran). It does not load the text, which can be big. Tenant-scoped.
+-- name: HasDocumentText :one
+SELECT EXISTS (
+        SELECT 1
+        FROM document_texts
+        WHERE tenant_id = sqlc.arg(tenant_id)
+            AND document_id = sqlc.arg(document_id)
+    );

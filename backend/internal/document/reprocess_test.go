@@ -92,6 +92,71 @@ func failedDocument(t *testing.T, w world, seed string) document.Document {
 	return doc
 }
 
+// jobOfKind is the job of one kind of a document, or a zero value (Count 0) if
+// there is none.
+func jobOfKind(t *testing.T, pool *pgxpool.Pool, docID uuid.UUID, kind string) jobState {
+	t.Helper()
+
+	var s jobState
+	err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM jobs WHERE document_id = $1 AND kind = $2`, docID, kind).Scan(&s.Count)
+	if err != nil {
+		t.Fatalf("count jobs: %v", err)
+	}
+	if s.Count == 0 {
+		return s
+	}
+
+	err = pool.QueryRow(context.Background(),
+		`SELECT status, attempts, last_error FROM jobs WHERE document_id = $1 AND kind = $2`, docID, kind).
+		Scan(&s.Status, &s.Attempts, &s.LastError)
+	if err != nil {
+		t.Fatalf("read job: %v", err)
+	}
+
+	return s
+}
+
+// withText saves the extracted text of a document, like the extract_text job
+// does, and marks that job as done.
+func withText(t *testing.T, w world, doc document.Document) {
+	t.Helper()
+
+	exec(t, w.pool, `INSERT INTO document_texts (document_id, tenant_id, content)
+		SELECT id, tenant_id, 'SERVICE AGREEMENT' FROM documents WHERE id = $1`, doc.ID)
+	exec(t, w.pool, `UPDATE jobs SET status = 'succeeded' WHERE document_id = $1 AND kind = 'extract_text'`, doc.ID)
+}
+
+// withAnalyzeJob adds the analyze job of a document in the given status.
+func withAnalyzeJob(t *testing.T, w world, doc document.Document, status string) {
+	t.Helper()
+
+	locked := "NULL"
+	if status == "running" {
+		locked = "NOW()"
+	}
+
+	exec(t, w.pool, `INSERT INTO jobs (tenant_id, document_id, kind, status, idempotency_key, attempts, locked_at, last_error)
+		SELECT tenant_id, id, 'analyze', $2, 'analyze:' || id::text, 5, `+locked+`, 'boom' FROM documents WHERE id = $1`,
+		doc.ID, status)
+}
+
+// analysisFailedDocument is where a permanent failure of the analysis leaves a
+// document: its text is saved, the document failed and the analyze job is dead.
+func analysisFailedDocument(t *testing.T, w world, seed string) document.Document {
+	t.Helper()
+
+	doc, err := w.upload(pdf(seed), seed+".pdf")
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	withText(t, w, doc)
+	withAnalyzeJob(t, w, doc, "dead")
+	exec(t, w.pool, `UPDATE documents SET status = 'failed' WHERE id = $1`, doc.ID)
+
+	return doc
+}
+
 func TestReprocess(t *testing.T) {
 	t.Run("an admin or owner puts a failed document back in the queue", func(t *testing.T) {
 		for _, role := range []tenant.Role{tenant.RoleAdmin, tenant.RoleOwner} {
@@ -254,10 +319,10 @@ func TestReprocess(t *testing.T) {
 		}
 	})
 
-	// There is nothing to repair here, and later phases will have documents in
-	// other statuses that must not be sent back to the start.
+	// There is nothing to repair here: the analysis is done, and a finished
+	// result must not be thrown away (it cost money).
 	t.Run("a document that is not stuck cannot be reprocessed", func(t *testing.T) {
-		for _, status := range []string{"text_extracted", "analyzed", "ready"} {
+		for _, status := range []string{"analyzed", "ready"} {
 			t.Run(status, func(t *testing.T) {
 				w := newWorld(t)
 				doc, err := w.upload(pdf(status), status+".pdf")
@@ -337,6 +402,153 @@ func TestReprocess(t *testing.T) {
 		}
 		if job := jobOf(t, w.pool, doc.ID); job.Count != 1 {
 			t.Fatalf("there must still be one job, got %d", job.Count)
+		}
+	})
+
+	// The analysis failed (a bad answer, the daily limit) and the text is
+	// already saved. Reading the PDF again would only repeat work.
+	t.Run("a document whose analysis failed restarts the analysis, not the extraction", func(t *testing.T) {
+		w := newWorld(t)
+		doc := analysisFailedDocument(t, w, "analysis-failed")
+
+		got, err := w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID)
+		if err != nil {
+			t.Fatalf("reprocess: %v", err)
+		}
+
+		if got.Status != "text_extracted" || statusOf(t, w, doc.ID) != "text_extracted" {
+			t.Fatalf("expected text_extracted, got %q", got.Status)
+		}
+		analysis := jobOfKind(t, w.pool, doc.ID, "analyze")
+		if analysis.Count != 1 || analysis.Status != "queued" || analysis.Attempts != 0 || analysis.LastError != nil {
+			t.Fatalf("expected one clean queued analyze job, got %+v", analysis)
+		}
+		if extraction := jobOfKind(t, w.pool, doc.ID, "extract_text"); extraction.Status != "succeeded" {
+			t.Fatalf("the extraction job must be left alone, got %+v", extraction)
+		}
+		if n := auditCount(t, w.pool, document.ActionReprocess, doc.ID); n != 1 {
+			t.Fatalf("expected 1 audit entry, got %d", n)
+		}
+	})
+
+	t.Run("asking twice for a failed analysis: the second answer is in progress", func(t *testing.T) {
+		w := newWorld(t)
+		doc := analysisFailedDocument(t, w, "twice")
+
+		if _, err := w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID); err != nil {
+			t.Fatalf("first: %v", err)
+		}
+		_, err := w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID)
+
+		if !errors.Is(err, document.ErrInProgress) {
+			t.Fatalf("expected ErrInProgress, got %v", err)
+		}
+	})
+
+	// The recovery path of an analyze job that the stale-job reaper gave up on:
+	// the document is still "text_extracted" but its job is dead.
+	t.Run("a text_extracted document with a dead analyze job is put back in the queue", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("reaped-analysis"), "reaped.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		withText(t, w, doc)
+		withAnalyzeJob(t, w, doc, "dead")
+		exec(t, w.pool, `UPDATE documents SET status = 'text_extracted' WHERE id = $1`, doc.ID)
+
+		got, err := w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID)
+		if err != nil {
+			t.Fatalf("reprocess: %v", err)
+		}
+
+		if got.Status != "text_extracted" {
+			t.Fatalf("the status must stay text_extracted, got %q", got.Status)
+		}
+		if analysis := jobOfKind(t, w.pool, doc.ID, "analyze"); analysis.Count != 1 || analysis.Status != "queued" || analysis.Attempts != 0 {
+			t.Fatalf("expected one clean queued analyze job, got %+v", analysis)
+		}
+	})
+
+	// Documents that reached text_extracted before the analysis existed (Phase 3)
+	// have no analyze job, and nothing would ever move them.
+	t.Run("a text_extracted document with no analyze job gets one", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("before-phase-4"), "old.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		withText(t, w, doc)
+		exec(t, w.pool, `UPDATE documents SET status = 'text_extracted' WHERE id = $1`, doc.ID)
+
+		if _, err := w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID); err != nil {
+			t.Fatalf("reprocess: %v", err)
+		}
+
+		if analysis := jobOfKind(t, w.pool, doc.ID, "analyze"); analysis.Count != 1 || analysis.Status != "queued" {
+			t.Fatalf("expected one queued analyze job, got %+v", analysis)
+		}
+		if n := auditCount(t, w.pool, document.ActionReprocess, doc.ID); n != 1 {
+			t.Fatalf("expected 1 audit entry, got %d", n)
+		}
+	})
+
+	for _, status := range []string{"queued", "running"} {
+		t.Run("a text_extracted document with a "+status+" analyze job is in progress", func(t *testing.T) {
+			w := newWorld(t)
+			doc, err := w.upload(pdf("waiting-"+status), "waiting.pdf")
+			if err != nil {
+				t.Fatalf("upload: %v", err)
+			}
+			withText(t, w, doc)
+			withAnalyzeJob(t, w, doc, status)
+			exec(t, w.pool, `UPDATE documents SET status = 'text_extracted' WHERE id = $1`, doc.ID)
+
+			_, err = w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID)
+
+			if !errors.Is(err, document.ErrInProgress) {
+				t.Fatalf("expected ErrInProgress, got %v", err)
+			}
+			if analysis := jobOfKind(t, w.pool, doc.ID, "analyze"); analysis.Status != status {
+				t.Fatalf("the job must not be touched, got %+v", analysis)
+			}
+		})
+	}
+
+	// The status decides, not the presence of text: an "uploaded" document is
+	// waiting for its text, and the analysis cannot run before that.
+	t.Run("an uploaded document restarts the extraction even if a text exists", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("uploaded-with-text"), "u.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		withText(t, w, doc)
+		exec(t, w.pool, `UPDATE jobs SET status = 'dead', attempts = 5 WHERE document_id = $1 AND kind = 'extract_text'`, doc.ID)
+
+		if _, err := w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID); err != nil {
+			t.Fatalf("reprocess: %v", err)
+		}
+
+		if extraction := jobOfKind(t, w.pool, doc.ID, "extract_text"); extraction.Status != "queued" || extraction.Attempts != 0 {
+			t.Fatalf("expected the extraction to restart, got %+v", extraction)
+		}
+		if analysis := jobOfKind(t, w.pool, doc.ID, "analyze"); analysis.Count != 0 {
+			t.Fatalf("no analyze job may be created, got %+v", analysis)
+		}
+	})
+
+	t.Run("a failed analysis of another tenant is left alone", func(t *testing.T) {
+		w := newWorld(t)
+		doc := analysisFailedDocument(t, w, "other-tenant")
+		other := newWorld(t)
+
+		_, err := other.svc.Reprocess(context.Background(), document.ReprocessInput{
+			TenantID: other.tenantID, UserID: other.userID, Role: tenant.RoleOwner, ID: doc.ID,
+		})
+
+		if !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
 		}
 	})
 

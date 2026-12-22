@@ -264,6 +264,31 @@ func (q *Queries) MarkDocumentTextExtracted(ctx context.Context, arg MarkDocumen
 	return result.RowsAffected(), nil
 }
 
+const resetFailedAnalysis = `-- name: ResetFailedAnalysis :execrows
+UPDATE documents
+SET status = 'text_extracted'
+WHERE tenant_id = $1
+    AND id = $2
+    AND status = 'failed'
+`
+
+type ResetFailedAnalysisParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+// Reprocess a document whose ANALYSIS failed: its text is already saved, so it
+// goes back to "text_extracted" and only the analysis runs again, not the PDF
+// extraction. Like ResetFailedDocument, only from "failed", so a document that is
+// moving forward is never sent back. Tenant-scoped.
+func (q *Queries) ResetFailedAnalysis(ctx context.Context, arg ResetFailedAnalysisParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resetFailedAnalysis, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const resetFailedDocument = `-- name: ResetFailedDocument :execrows
 UPDATE documents
 SET status = 'uploaded'
