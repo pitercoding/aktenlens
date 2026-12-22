@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/extract"
 	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
@@ -15,15 +16,30 @@ import (
 // connects them (the "composition root", like newHandler in cmd/api). Both
 // programs that run a worker, cmd/worker and cmd/api (embedded), call it, so
 // they cannot drift apart.
-func New(cfg Config, db *pgxpool.Pool, files storage.Storage, extractor extract.TextExtractor) (*Pool, error) {
+//
+// extractor reads PDFs, and analyzer (with its budget) asks the AI about the
+// text. Both are interfaces, so tests use fakes.
+func New(
+	cfg Config,
+	db *pgxpool.Pool,
+	files storage.Storage,
+	extractor extract.TextExtractor,
+	analyzer analyze.Extractor,
+	budget *analyze.Budget,
+) (*Pool, error) {
 	if files == nil {
 		// The handlers read the uploaded files. With no storage every job would
 		// fail, so it is better to stop at startup.
 		return nil, errors.New("the worker needs a storage: set STORAGE_DRIVER")
 	}
+	if analyzer == nil || budget == nil {
+		// Without them every analyze job would fail.
+		return nil, errors.New("the worker needs an AI extractor and a budget for it")
+	}
 
 	handlers := map[string]Handler{
 		jobs.KindExtractText: NewExtractText(db, files, extractor),
+		jobs.KindAnalyze:     NewAnalyze(db, analyzer, budget),
 	}
 
 	return NewPool(jobs.NewQueue(db), handlers,
@@ -43,4 +59,23 @@ func NewPDFExtractor(cfg Config) (*extract.Pdftotext, error) {
 	}
 
 	return extract.NewPdftotext(opts...)
+}
+
+// NewAnalysis builds the AI parts of the worker from the settings: the extractor
+// (the fake or the real provider) and the budget that limits its use. A setting
+// that cannot work (OpenAI with no key, a negative limit) is noticed now, at
+// startup, and not on the first document. Like NewPDFExtractor, both programs
+// that run a worker call it.
+func NewAnalysis(cfg analyze.Config, db *pgxpool.Pool) (analyze.Extractor, *analyze.Budget, error) {
+	extractor, err := analyze.Open(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	budget, err := analyze.NewBudget(db, cfg.DailyCallLimit)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return extractor, budget, nil
 }

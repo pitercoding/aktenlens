@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/document"
 	"github.com/pitercoding/aktenlens/backend/internal/extract"
 	"github.com/pitercoding/aktenlens/backend/internal/platform/testdb"
@@ -95,8 +97,13 @@ func TestServeRunsTheWorkerAndStopsIt(t *testing.T) {
 		t.Fatalf("upload: %v", err)
 	}
 
+	budget, err := analyze.NewBudget(db, 20)
+	if err != nil {
+		t.Fatalf("new budget: %v", err)
+	}
+
 	pool, err := worker.New(worker.Config{Concurrency: 1, PollInterval: 10 * time.Millisecond},
-		db, files, &extract.Fake{Text: "hello"})
+		db, files, &extract.Fake{Text: "hello"}, analyze.NewFake(), budget)
 	if err != nil {
 		t.Fatalf("new worker: %v", err)
 	}
@@ -109,7 +116,7 @@ func TestServeRunsTheWorkerAndStopsIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get document: %v", err)
 		}
-		if got.Status == "text_extracted" {
+		if got.Status == "analyzed" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -129,8 +136,13 @@ func TestServeRunsTheWorkerAndStopsIt(t *testing.T) {
 func TestServeStopsTheWorkerWhenTheServerFails(t *testing.T) {
 	db := testdb.NewPool(t)
 
+	budget, err := analyze.NewBudget(db, 20)
+	if err != nil {
+		t.Fatalf("new budget: %v", err)
+	}
+
 	pool, err := worker.New(worker.Config{Concurrency: 1, PollInterval: 10 * time.Millisecond},
-		db, storage.NewMemory(), &extract.Fake{})
+		db, storage.NewMemory(), &extract.Fake{}, analyze.NewFake(), budget)
 	if err != nil {
 		t.Fatalf("new worker: %v", err)
 	}
@@ -154,7 +166,23 @@ func TestServeStopsTheWorkerWhenTheServerFails(t *testing.T) {
 func TestNewEmbeddedWorkerNeedsStorage(t *testing.T) {
 	db := testdb.NewPool(t)
 
-	if _, err := newEmbeddedWorker(worker.Config{Concurrency: 1, PollInterval: time.Second}, db, nil); err == nil {
+	llm := analyze.Config{Provider: analyze.ProviderFake, DailyCallLimit: 5}
+
+	if _, err := newEmbeddedWorker(worker.Config{Concurrency: 1, PollInterval: time.Second}, llm, db, nil); err == nil {
 		t.Fatal("expected an error")
+	}
+}
+
+// An AI setting that cannot work (OpenAI with no key) must stop the program at
+// startup, not make every analyze job fail later. It is noticed before the PDF
+// tool is looked for, so this test does not depend on poppler being installed.
+func TestNewEmbeddedWorkerNeedsAWorkingAISetting(t *testing.T) {
+	db := testdb.NewPool(t)
+	llm := analyze.Config{Provider: analyze.ProviderOpenAI}
+
+	_, err := newEmbeddedWorker(worker.Config{Concurrency: 1, PollInterval: time.Second}, llm, db, storage.NewMemory())
+
+	if err == nil || errors.Is(err, extract.ErrToolNotFound) {
+		t.Fatalf("expected an AI setting error, got %v", err)
 	}
 }

@@ -67,6 +67,13 @@ services:
       WORKER_POLL_INTERVAL: 2s
       # Cap of the memory of one pdftotext run, in MiB (8x what a 10 MiB PDF needs).
       WORKER_PDF_MEMORY_MB: "128"
+      # The AI that reads the text. "fake" gives a fixed answer: no key, no cost.
+      # To try the real one, set LLM_PROVIDER=openai, OPENAI_API_KEY and
+      # OPENAI_MODEL in your .env (not committed). The key never goes in this file.
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      LLM_DAILY_CALL_LIMIT: ${LLM_DAILY_CALL_LIMIT:-20}
     volumes:
       - aktenlens-uploads:/data/uploads
     # The worker lets running jobs finish for up to 25 s after SIGTERM. Docker

@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/extract"
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
@@ -44,6 +45,11 @@ func run() error {
 		return err
 	}
 
+	llmCfg, err := analyze.LoadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -67,12 +73,18 @@ func run() error {
 		return err
 	}
 
-	p, err := worker.New(cfg, pool, files, extractor)
+	analyzer, budget, err := worker.NewAnalysis(llmCfg, pool)
 	if err != nil {
 		return err
 	}
 
-	log.Printf("Aktenlens worker %s started with %d workers", version, cfg.Concurrency)
+	p, err := worker.New(cfg, pool, files, extractor, analyzer, budget)
+	if err != nil {
+		return err
+	}
+
+	// Only the name of the provider: never the whole config (it has the key).
+	log.Printf("Aktenlens worker %s started with %d workers, AI provider %q", version, cfg.Concurrency, llmCfg.Provider)
 
 	p.Run(ctx)
 
