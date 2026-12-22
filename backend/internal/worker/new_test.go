@@ -270,3 +270,58 @@ func TestReprocessedDocumentIsProcessedAgain(t *testing.T) {
 		t.Fatalf("expected the text of the second run, got %+v (err %v)", text, err)
 	}
 }
+
+// The repair loop of the analysis: the AI gave a bad answer, the document
+// failed, an admin reprocesses it, and the next worker finishes it WITHOUT
+// reading the PDF again (the text is already saved).
+func TestReprocessAfterABadAnalysisSkipsTheExtraction(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	cfg := worker.Config{Concurrency: 1, PollInterval: 10 * time.Millisecond}
+
+	doc, err := document.NewService(w.pool, w.files).Upload(ctx, document.UploadInput{
+		TenantID: w.tenantID, UserID: w.userID, Filename: "contract.pdf",
+		Content: strings.NewReader("%PDF-1.4 fictional contract"),
+	})
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	// First run: the PDF is read, but the AI gives a bad answer.
+	bad := analyze.NewFake()
+	bad.Err = analyze.ErrInvalidResult
+	first, err := worker.New(cfg, w.pool, w.files, w.extractor, bad, budgetFor(t, w))
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	cancel, done := run(first)
+	eventually(t, "the document to fail", func() bool { return w.status(t, doc.ID) == "failed" })
+	cancel()
+	waitDone(t, done)
+
+	// An admin asks again. The document goes back to where the text is saved.
+	if _, err := document.NewService(w.pool, w.files).Reprocess(ctx, document.ReprocessInput{
+		TenantID: w.tenantID, UserID: w.userID, Role: tenant.RoleAdmin, ID: doc.ID,
+	}); err != nil {
+		t.Fatalf("reprocess: %v", err)
+	}
+	if got := w.status(t, doc.ID); got != "text_extracted" {
+		t.Fatalf("expected text_extracted, got %q", got)
+	}
+
+	// Second run: the AI works. The PDF extractor must not be used at all.
+	pdfTool := &extract.Fake{Err: errors.New("the PDF must not be read again")}
+	second, err := worker.New(cfg, w.pool, w.files, pdfTool, analyze.NewFake(), budgetFor(t, w))
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	cancel, done = run(second)
+	defer cancel()
+	eventually(t, "the document to be analyzed", func() bool { return w.status(t, doc.ID) == "analyzed" })
+	cancel()
+	waitDone(t, done)
+
+	if pdfTool.Calls() != 0 {
+		t.Fatalf("the PDF was read again (%d calls)", pdfTool.Calls())
+	}
+}

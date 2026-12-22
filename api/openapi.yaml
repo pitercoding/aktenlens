@@ -626,15 +626,25 @@ paths:
         `202 Accepted`; the work is done later by the worker, so poll
         `getDocument` for the result.
 
-        It works for a document that is `failed`, and for one that is still
-        `uploaded` but has no job that is alive (the worker gave up, or the
-        document is older than the queue). A `failed` document goes back to
-        `uploaded` in the answer. Each call is written to the audit log.
+        It restarts the step that is broken, and only that step:
+
+        - `uploaded` (no job that is alive: the worker gave up, or the document
+          is older than the queue): the text extraction runs again.
+        - `text_extracted` (no job that is alive: the analysis was given up on,
+          or the document is older than the analysis): the analysis runs again.
+        - `failed` with its text already saved (the analysis failed, for example
+          a bad answer or the daily limit of AI calls): it goes back to
+          `text_extracted` in the answer, and only the analysis runs again. The
+          PDF is not read again.
+        - `failed` with no text (the extraction failed): it goes back to
+          `uploaded` in the answer, and the extraction runs again.
+
+        Each call is written to the audit log.
 
         It answers `409` when the document is already waiting for a worker or
         being processed (asking twice is safe: only the first call starts
-        work), and when it is not stuck (`text_extracted` or later: there is
-        nothing to repair).
+        work), and when it is not stuck (`analyzed` or `ready`: the result is
+        done and is not thrown away).
 
         A document that does not exist, one that belongs to another tenant and
         an `id` that is not a UUID all answer the same `404`. Only a document
@@ -701,7 +711,7 @@ paths:
                     status: 409
                     detail: the document is already being processed
                 notStuck:
-                  summary: Past the first step, nothing to repair
+                  summary: Already analyzed, nothing to repair
                   value:
                     type: about:blank
                     title: Conflict
@@ -874,11 +884,13 @@ components:
       enum: [uploaded, text_extracted, analyzed, ready, failed]
       description: |
         Where the document is in the processing pipeline. A new upload is
-        `uploaded`. A background worker then moves it to `text_extracted`, or
-        to `failed` when the PDF cannot be read or the job gave up after its
-        retries. `failed` can be undone with `reprocessDocument`. `analyzed`
-        and `ready` are reserved for the AI analysis, which comes in a later
-        phase: no document reaches them yet.
+        `uploaded`. A background worker then moves it to `text_extracted` (the
+        text was read from the PDF) and then to `analyzed` (the AI read the
+        text). Any step can end in `failed`, when the PDF cannot be read, the
+        AI answer is not acceptable, the daily limit of AI calls was reached, or
+        the job gave up after its retries. `failed` can be undone with
+        `reprocessDocument`. `ready` is reserved for search, which comes in a
+        later phase: no document reaches it yet.
 
     DownloadLink:
       type: object

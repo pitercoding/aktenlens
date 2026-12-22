@@ -98,3 +98,14 @@ SET status = 'analyzed'
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND id = sqlc.arg(id)
     AND status = 'text_extracted';
+
+-- Reprocess a document whose ANALYSIS failed: its text is already saved, so it
+-- goes back to "text_extracted" and only the analysis runs again, not the PDF
+-- extraction. Like ResetFailedDocument, only from "failed", so a document that is
+-- moving forward is never sent back. Tenant-scoped.
+-- name: ResetFailedAnalysis :execrows
+UPDATE documents
+SET status = 'text_extracted'
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND id = sqlc.arg(id)
+    AND status = 'failed';

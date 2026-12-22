@@ -131,7 +131,7 @@ func TestReprocessEndpoint(t *testing.T) {
 	t.Run("a document that is not stuck gets 409 with another message", func(t *testing.T) {
 		a := newAPIWorld(t)
 		id := a.uploadAs(t, a.token, pdf("alice"))
-		exec(t, a.pool, `UPDATE documents SET status = 'text_extracted' WHERE id = $1`, uuid.MustParse(id))
+		exec(t, a.pool, `UPDATE documents SET status = 'analyzed' WHERE id = $1`, uuid.MustParse(id))
 		exec(t, a.pool, `UPDATE jobs SET status = 'succeeded' WHERE document_id = $1`, uuid.MustParse(id))
 
 		rec := a.reprocess(id, a.token)
@@ -139,6 +139,25 @@ func TestReprocessEndpoint(t *testing.T) {
 		requireStatus(t, rec, http.StatusConflict)
 		if !strings.Contains(rec.Body.String(), "cannot be reprocessed") {
 			t.Fatalf("the message should say why: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("a document whose analysis failed answers 202 with text_extracted", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("alice"))
+		docID := uuid.MustParse(id)
+		exec(t, a.pool, `INSERT INTO document_texts (document_id, tenant_id, content)
+			SELECT id, tenant_id, 'SERVICE AGREEMENT' FROM documents WHERE id = $1`, docID)
+		exec(t, a.pool, `UPDATE jobs SET status = 'succeeded' WHERE document_id = $1`, docID)
+		exec(t, a.pool, `INSERT INTO jobs (tenant_id, document_id, kind, status, idempotency_key, attempts)
+			SELECT tenant_id, id, 'analyze', 'dead', 'analyze:' || id::text, 5 FROM documents WHERE id = $1`, docID)
+		exec(t, a.pool, `UPDATE documents SET status = 'failed' WHERE id = $1`, docID)
+
+		rec := a.reprocess(id, a.token)
+
+		requireStatus(t, rec, http.StatusAccepted)
+		if got := decode(t, rec)["status"]; got != "text_extracted" {
+			t.Fatalf("expected text_extracted in the answer, got %v", got)
 		}
 	})
 

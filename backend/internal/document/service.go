@@ -74,8 +74,8 @@ var (
 	// processed. Asking again is harmless, and it does nothing.
 	ErrInProgress = errors.New("document: already being processed")
 
-	// ErrNotReprocessable means the document is not stuck: it already moved past
-	// the first step, so there is nothing to repair.
+	// ErrNotReprocessable means the document is not stuck: its analysis is done
+	// (analyzed or ready), so there is nothing to repair.
 	ErrNotReprocessable = errors.New("document: cannot be reprocessed in its current status")
 )
 
@@ -483,15 +483,22 @@ type ReprocessInput struct {
 }
 
 // Reprocess sends a stuck document through the pipeline again. Only an admin or
-// an owner may do it, and only for a document that failed, or that is still
-// "uploaded" with no live job (a job the stale-job reaper gave up on, or a
-// document from before the queue existed).
+// an owner may do it. It works from the step that is broken:
+//
+//   - "uploaded": the text extraction restarts (the job gave up, or the document
+//     is older than the queue);
+//   - "text_extracted": the analysis restarts (its job was given up on, or the
+//     document reached this status before the analysis existed);
+//   - "failed": it depends on where it failed. If the text is already saved, the
+//     analysis failed, so the document goes back to "text_extracted" and the PDF
+//     is not read again. If there is no text, the extraction failed, so the
+//     document goes back to "uploaded".
 //
 // The job row is restarted, not duplicated, so a document always has one job
-// and "its job is dead" is never about an older run. Everything happens in one
-// transaction with the audit entry. Two simultaneous requests are safe: the
-// second one waits for the row lock of the first, finds the job queued and
-// answers ErrInProgress.
+// per kind and "its job is dead" is never about an older run. Everything
+// happens in one transaction with the audit entry. Two simultaneous requests are
+// safe: the second one waits for the row lock of the first, finds the job queued
+// and answers ErrInProgress.
 func (s *Service) Reprocess(ctx context.Context, in ReprocessInput) (Document, error) {
 	// Fail closed: an unknown role can do nothing.
 	if !in.Role.AtLeast(tenant.RoleMember) {
@@ -526,16 +533,20 @@ func (s *Service) Reprocess(ctx context.Context, in ReprocessInput) (Document, e
 		return Document{}, fmt.Errorf("document: reprocess: %w", err)
 	}
 
-	if row.Status != "failed" && row.Status != "uploaded" {
-		return Document{}, ErrNotReprocessable
-	}
-
-	if err := requeueExtraction(ctx, q, in); err != nil {
+	kind, err := reprocessKind(ctx, q, in, row.Status)
+	if err != nil {
 		return Document{}, err
 	}
 
-	if _, err := q.ResetFailedDocument(ctx, store.ResetFailedDocumentParams{TenantID: in.TenantID, ID: in.ID}); err != nil {
-		return Document{}, fmt.Errorf("document: reprocess: reset: %w", err)
+	if err := requeueJob(ctx, q, in, kind); err != nil {
+		return Document{}, err
+	}
+
+	// Only a failed document changes status: one that is waiting stays where it is.
+	if row.Status == "failed" {
+		if err := resetFailed(ctx, q, in, kind); err != nil {
+			return Document{}, err
+		}
 	}
 
 	err = q.CreateAuditEntry(ctx, store.CreateAuditEntryParams{
@@ -560,14 +571,55 @@ func (s *Service) Reprocess(ctx context.Context, in ReprocessInput) (Document, e
 	return fromRow(row), nil
 }
 
-// requeueExtraction makes sure the document has a queued extract_text job: it
-// restarts a finished one, or creates one if there is none (a document from
-// before the queue). A job that is already queued or running is ErrInProgress.
-func requeueExtraction(ctx context.Context, q *store.Queries, in ReprocessInput) error {
+// reprocessKind says which job a reprocess restarts, from the status of the
+// document and (for a failed one) from whether its text was already saved.
+// ErrNotReprocessable means the document is not stuck.
+func reprocessKind(ctx context.Context, q *store.Queries, in ReprocessInput, status string) (string, error) {
+	switch status {
+	case "uploaded":
+		return jobs.KindExtractText, nil
+	case "text_extracted":
+		return jobs.KindAnalyze, nil
+	case "failed":
+		hasText, err := q.HasDocumentText(ctx, store.HasDocumentTextParams{TenantID: in.TenantID, DocumentID: in.ID})
+		if err != nil {
+			return "", fmt.Errorf("document: reprocess: %w", err)
+		}
+		if hasText {
+			return jobs.KindAnalyze, nil
+		}
+
+		return jobs.KindExtractText, nil
+	default:
+		return "", ErrNotReprocessable
+	}
+}
+
+// resetFailed takes a failed document back to the step of the job that restarts.
+func resetFailed(ctx context.Context, q *store.Queries, in ReprocessInput, kind string) error {
+	var err error
+
+	if kind == jobs.KindAnalyze {
+		_, err = q.ResetFailedAnalysis(ctx, store.ResetFailedAnalysisParams{TenantID: in.TenantID, ID: in.ID})
+	} else {
+		_, err = q.ResetFailedDocument(ctx, store.ResetFailedDocumentParams{TenantID: in.TenantID, ID: in.ID})
+	}
+	if err != nil {
+		return fmt.Errorf("document: reprocess: reset: %w", err)
+	}
+
+	return nil
+}
+
+// requeueJob makes sure the document has a queued job of this kind: it restarts
+// a finished one, or creates one if there is none (a document from before the
+// queue, or from before the analysis). A job that is already queued or running
+// is ErrInProgress.
+func requeueJob(ctx context.Context, q *store.Queries, in ReprocessInput, kind string) error {
 	restarted, err := q.RequeueJob(ctx, store.RequeueJobParams{
 		TenantID:   in.TenantID,
 		DocumentID: in.ID,
-		Kind:       jobs.KindExtractText,
+		Kind:       kind,
 	})
 	if err != nil {
 		return fmt.Errorf("document: reprocess: requeue: %w", err)
@@ -579,7 +631,7 @@ func requeueExtraction(ctx context.Context, q *store.Queries, in ReprocessInput)
 	created, err := jobs.Enqueue(ctx, q, jobs.EnqueueInput{
 		TenantID:   in.TenantID,
 		DocumentID: in.ID,
-		Kind:       jobs.KindExtractText,
+		Kind:       kind,
 	})
 	if err != nil {
 		return fmt.Errorf("document: reprocess: %w", err)
