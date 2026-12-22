@@ -30,3 +30,12 @@ SELECT *
 FROM llm_usage
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND day = sqlc.arg(day)::date;
+
+-- Give a reserved place back, for a call that never reached the provider
+-- (it was down), so that an outage does not eat the daily budget of a tenant.
+-- Never goes below zero. Tenant-scoped. Returns the rows changed.
+-- name: ReleaseLLMCall :execrows
+UPDATE llm_usage
+SET calls = GREATEST(calls - 1, 0)
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND day = sqlc.arg(day)::date;

@@ -359,3 +359,79 @@ func TestReserveLLMCallUnderConcurrency(t *testing.T) {
 		t.Fatalf("expected exactly %d reservations, got %d", limit, got)
 	}
 }
+
+// A call that never reached the provider (it was down) cost nothing, so the
+// place it took is given back.
+func TestReleaseLLMCall(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.NewPool(t)
+	q := store.New(pool)
+
+	tenantA := newTenant(t, q, "Tenant A")
+	tenantB := newTenant(t, q, "Tenant B")
+	day := *date(2026, 12, 21)
+
+	reserve := func(tenantID uuid.UUID) {
+		t.Helper()
+
+		n, err := q.ReserveLLMCall(ctx, store.ReserveLLMCallParams{TenantID: tenantID, Day: day, CallLimit: 10})
+		if err != nil || n != 1 {
+			t.Fatalf("reserve: %d rows, err %v", n, err)
+		}
+	}
+	release := func(tenantID uuid.UUID) int64 {
+		t.Helper()
+
+		n, err := q.ReleaseLLMCall(ctx, store.ReleaseLLMCallParams{TenantID: tenantID, Day: day})
+		if err != nil {
+			t.Fatalf("release: %v", err)
+		}
+
+		return n
+	}
+	calls := func(tenantID uuid.UUID) int32 {
+		t.Helper()
+
+		u, err := q.GetLLMUsage(ctx, store.GetLLMUsageParams{TenantID: tenantID, Day: day})
+		if err != nil {
+			t.Fatalf("get usage: %v", err)
+		}
+
+		return u.Calls
+	}
+
+	reserve(tenantA.ID)
+	reserve(tenantA.ID)
+	reserve(tenantB.ID)
+
+	t.Run("a release gives one place back, to that tenant only", func(t *testing.T) {
+		if n := release(tenantA.ID); n != 1 {
+			t.Fatalf("expected 1 row, got %d", n)
+		}
+		if got := calls(tenantA.ID); got != 1 {
+			t.Fatalf("expected 1 call left for tenant A, got %d", got)
+		}
+		if got := calls(tenantB.ID); got != 1 {
+			t.Fatalf("tenant B must be untouched, got %d", got)
+		}
+	})
+
+	// A bug that releases twice must not make the counter negative: the CHECK
+	// would refuse it and the worker would fail.
+	t.Run("the counter never goes below zero", func(t *testing.T) {
+		release(tenantA.ID)
+		release(tenantA.ID)
+		release(tenantA.ID)
+
+		if got := calls(tenantA.ID); got != 0 {
+			t.Fatalf("expected 0 calls, got %d", got)
+		}
+	})
+
+	t.Run("a day with no reservation changes nothing", func(t *testing.T) {
+		n, err := q.ReleaseLLMCall(ctx, store.ReleaseLLMCallParams{TenantID: tenantA.ID, Day: *date(2026, 1, 1)})
+		if err != nil || n != 0 {
+			t.Fatalf("expected 0 rows, got %d (err %v)", n, err)
+		}
+	})
+}

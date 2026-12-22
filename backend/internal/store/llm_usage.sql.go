@@ -68,6 +68,29 @@ func (q *Queries) GetLLMUsage(ctx context.Context, arg GetLLMUsageParams) (LlmUs
 	return i, err
 }
 
+const releaseLLMCall = `-- name: ReleaseLLMCall :execrows
+UPDATE llm_usage
+SET calls = GREATEST(calls - 1, 0)
+WHERE tenant_id = $1
+    AND day = $2::date
+`
+
+type ReleaseLLMCallParams struct {
+	TenantID uuid.UUID
+	Day      time.Time
+}
+
+// Give a reserved place back, for a call that never reached the provider
+// (it was down), so that an outage does not eat the daily budget of a tenant.
+// Never goes below zero. Tenant-scoped. Returns the rows changed.
+func (q *Queries) ReleaseLLMCall(ctx context.Context, arg ReleaseLLMCallParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseLLMCall, arg.TenantID, arg.Day)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reserveLLMCall = `-- name: ReserveLLMCall :execrows
 INSERT INTO llm_usage (tenant_id, day, calls)
 SELECT $1,
