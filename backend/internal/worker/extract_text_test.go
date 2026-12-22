@@ -247,6 +247,121 @@ func TestExtractTextSuccess(t *testing.T) {
 	})
 }
 
+// The document that has its text is the document that must be analyzed. The
+// job for that is created in the same transaction as the text, so there is no
+// moment with "text saved, nothing queued" (or the other way round).
+func TestExtractTextQueuesTheAnalysis(t *testing.T) {
+	ctx := context.Background()
+
+	analyzeJobs := func(t *testing.T, w *world, id uuid.UUID) (count int, status string) {
+		t.Helper()
+
+		err := w.pool.QueryRow(ctx,
+			`SELECT count(*), COALESCE(max(status), '') FROM jobs WHERE kind = 'analyze' AND document_id = $1 AND tenant_id = $2`,
+			id, w.tenantID).Scan(&count, &status)
+		if err != nil {
+			t.Fatalf("read jobs: %v", err)
+		}
+
+		return count, status
+	}
+
+	t.Run("queues one analyze job for the document", func(t *testing.T) {
+		w := newWorld(t)
+		doc := w.upload(t)
+
+		if err := w.handler.Handle(ctx, w.claimJob(t, doc)); err != nil {
+			t.Fatalf("handle: %v", err)
+		}
+
+		if n, status := analyzeJobs(t, w, doc.ID); n != 1 || status != "queued" {
+			t.Fatalf("expected 1 queued analyze job, got %d (%q)", n, status)
+		}
+	})
+
+	t.Run("running the same job twice does not queue a second analysis", func(t *testing.T) {
+		w := newWorld(t)
+		doc := w.upload(t)
+		job := w.claimJob(t, doc)
+
+		for range 2 {
+			if err := w.handler.Handle(ctx, job); err != nil {
+				t.Fatalf("handle: %v", err)
+			}
+		}
+
+		if n, _ := analyzeJobs(t, w, doc.ID); n != 1 {
+			t.Fatalf("expected 1 analyze job, got %d", n)
+		}
+	})
+
+	t.Run("a failed extraction queues nothing", func(t *testing.T) {
+		w := newWorld(t)
+		w.extractor.Err = extract.ErrUnreadablePDF
+		doc := w.upload(t)
+
+		_ = w.handler.Handle(ctx, w.claimJob(t, doc))
+
+		if n, _ := analyzeJobs(t, w, doc.ID); n != 0 {
+			t.Fatalf("expected no analyze job, got %d", n)
+		}
+	})
+
+	// If the job cannot be queued, the text must not be saved either: otherwise
+	// the document would be "text_extracted" and stay there forever.
+	t.Run("if the job cannot be queued, the text is not saved", func(t *testing.T) {
+		w := newWorld(t)
+		doc := w.upload(t)
+		job := w.claimJob(t, doc)
+
+		_, err := w.pool.Exec(ctx, `
+			CREATE FUNCTION refuse_analyze() RETURNS trigger AS $$
+			BEGIN RAISE EXCEPTION 'no analyze jobs today'; END;
+			$$ LANGUAGE plpgsql;
+			CREATE TRIGGER refuse_analyze BEFORE INSERT ON jobs
+			FOR EACH ROW WHEN (NEW.kind = 'analyze') EXECUTE FUNCTION refuse_analyze();`)
+		if err != nil {
+			t.Fatalf("create trigger: %v", err)
+		}
+
+		if err := w.handler.Handle(ctx, job); err == nil {
+			t.Fatal("expected an error")
+		}
+
+		if _, ok := w.text(t, doc.ID); ok {
+			t.Fatal("the text must not be saved")
+		}
+		if got := w.status(t, doc.ID); got != "uploaded" {
+			t.Fatalf("the document must stay uploaded, got %q", got)
+		}
+	})
+
+	// An analyze job of an earlier run can exist (it finished or gave up). The
+	// text was just extracted again, so the analysis must run again.
+	t.Run("a finished analyze job is started again", func(t *testing.T) {
+		w := newWorld(t)
+		doc := w.upload(t)
+
+		if _, err := jobs.Enqueue(ctx, w.q, jobs.EnqueueInput{TenantID: w.tenantID, DocumentID: doc.ID, Kind: jobs.KindAnalyze}); err != nil {
+			t.Fatalf("enqueue: %v", err)
+		}
+		if _, err := w.pool.Exec(ctx, `UPDATE jobs SET status = 'dead', attempts = 5 WHERE kind = 'analyze' AND document_id = $1`, doc.ID); err != nil {
+			t.Fatalf("kill job: %v", err)
+		}
+
+		if err := w.handler.Handle(ctx, w.claimJob(t, doc)); err != nil {
+			t.Fatalf("handle: %v", err)
+		}
+
+		var status string
+		var attempts int
+		err := w.pool.QueryRow(ctx, `SELECT status, attempts FROM jobs WHERE kind = 'analyze' AND document_id = $1`, doc.ID).Scan(&status, &attempts)
+		if err != nil || status != "queued" || attempts != 0 {
+			t.Fatalf("expected a queued job with 0 attempts, got %q and %d (err %v)", status, attempts, err)
+		}
+	})
+}
+
 // A failure that will be retried must leave the document alone: it is still
 // waiting. Only the last failure marks it as failed.
 func TestExtractTextFailures(t *testing.T) {

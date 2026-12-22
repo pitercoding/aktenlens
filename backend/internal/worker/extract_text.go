@@ -61,7 +61,7 @@ func (h *ExtractText) Handle(ctx context.Context, job jobs.Job) error {
 	// If the context ended, the worker is shutting down and the work was cut
 	// short. That says nothing about the document, so it is left alone.
 	if ctx.Err() == nil && jobs.IsFinal(job, err) {
-		if markErr := h.markFailed(ctx, job); markErr != nil {
+		if markErr := markFailed(ctx, h.pool, job); markErr != nil {
 			return errors.Join(err, markErr)
 		}
 	}
@@ -148,6 +148,13 @@ func (h *ExtractText) save(ctx context.Context, job jobs.Job, text string) error
 		if err != nil {
 			return fmt.Errorf("write the audit entry: %w", err)
 		}
+
+		// The next step. It is queued in this same transaction: the text is saved
+		// and the analysis is queued, or neither. Only when the step really
+		// happened, so a repeated run does not queue the analysis again.
+		if err := queueAnalysis(ctx, q, job); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -157,9 +164,39 @@ func (h *ExtractText) save(ctx context.Context, job jobs.Job, text string) error
 	return nil
 }
 
-// markFailed sets the document as failed and records it.
-func (h *ExtractText) markFailed(ctx context.Context, job jobs.Job) error {
-	tx, err := h.pool.Begin(ctx)
+// queueAnalysis puts the analyze job of the document in the queue. If an
+// analyze job already exists (an earlier run that finished or gave up), it is
+// started again: the text is new, so the analysis must run again. A job that is
+// queued or running is left alone.
+func queueAnalysis(ctx context.Context, q *store.Queries, job jobs.Job) error {
+	created, err := jobs.Enqueue(ctx, q, jobs.EnqueueInput{
+		TenantID:   job.TenantID,
+		DocumentID: job.DocumentID,
+		Kind:       jobs.KindAnalyze,
+	})
+	if err != nil {
+		return fmt.Errorf("queue the analysis: %w", err)
+	}
+	if created {
+		return nil
+	}
+
+	_, err = q.RequeueJob(ctx, store.RequeueJobParams{
+		TenantID:   job.TenantID,
+		DocumentID: job.DocumentID,
+		Kind:       jobs.KindAnalyze,
+	})
+	if err != nil {
+		return fmt.Errorf("queue the analysis again: %w", err)
+	}
+
+	return nil
+}
+
+// markFailed sets the document as failed and records it. Both handlers use it
+// when their job fails for good.
+func markFailed(ctx context.Context, pool *pgxpool.Pool, job jobs.Job) error {
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("mark failed: begin: %w", err)
 	}
