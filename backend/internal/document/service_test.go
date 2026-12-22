@@ -1010,3 +1010,66 @@ func TestDownloadURL(t *testing.T) {
 		}
 	})
 }
+
+func TestGetDetail(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a document with no extraction has none", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("plain"), "plain.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		got, err := w.svc.GetDetail(ctx, w.tenantID, doc.ID)
+		if err != nil || got.ID != doc.ID || got.Extraction != nil {
+			t.Fatalf("expected the document and no extraction, got %+v (err %v)", got, err)
+		}
+	})
+
+	t.Run("an analyzed document has its extraction, with the dates as text", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("analyzed"), "analyzed.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		exec(t, w.pool, `INSERT INTO extractions
+			(document_id, tenant_id, doc_type, parties, amount_cents, currency, start_date, end_date, notice_period_days, raw, model)
+			SELECT id, tenant_id, 'invoice', '["Acme GmbH"]', 5000, 'EUR', '2026-03-01', NULL, NULL, '{}', 'fake-model'
+			FROM documents WHERE id = $1`, doc.ID)
+
+		got, err := w.svc.GetDetail(ctx, w.tenantID, doc.ID)
+		if err != nil || got.Extraction == nil {
+			t.Fatalf("expected an extraction, got %+v (err %v)", got, err)
+		}
+
+		e := got.Extraction
+		if e.DocType != "invoice" || len(e.Parties) != 1 || e.Parties[0] != "Acme GmbH" ||
+			e.AmountCents == nil || *e.AmountCents != 5000 || e.Currency == nil || *e.Currency != "EUR" ||
+			e.StartDate == nil || *e.StartDate != "2026-03-01" || e.EndDate != nil || e.NoticePeriodDays != nil ||
+			e.Model != "fake-model" || e.CreatedAt.IsZero() {
+			t.Fatalf("unexpected extraction: %+v", e)
+		}
+	})
+
+	t.Run("another tenant finds nothing", func(t *testing.T) {
+		w := newWorld(t)
+		doc, err := w.upload(pdf("mine"), "mine.pdf")
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		other := newWorld(t)
+
+		if _, err := other.svc.GetDetail(ctx, other.tenantID, doc.ID); !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("an unknown id is not found", func(t *testing.T) {
+		w := newWorld(t)
+
+		if _, err := w.svc.GetDetail(ctx, w.tenantID, uuid.New()); !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+}
