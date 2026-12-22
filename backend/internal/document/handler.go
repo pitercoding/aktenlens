@@ -43,7 +43,7 @@ var errTooManyParts = errors.New("document: too many form fields")
 // documentService is the part of Service the handler needs.
 type documentService interface {
 	Upload(ctx context.Context, in UploadInput) (Document, error)
-	Get(ctx context.Context, tenantID, id uuid.UUID) (Document, error)
+	GetDetail(ctx context.Context, tenantID, id uuid.UUID) (Detail, error)
 	List(ctx context.Context, in ListInput) (Page, error)
 	Delete(ctx context.Context, in DeleteInput) error
 	Reprocess(ctx context.Context, in ReprocessInput) (Document, error)
@@ -90,6 +90,49 @@ type documentResponse struct {
 	Status     string    `json:"status"`
 	UploadedBy uuid.UUID `json:"uploaded_by"`
 	CreatedAt  time.Time `json:"created_at"`
+}
+
+// extractionResponse is what the AI found. A field it did not find is null, so
+// the client can tell "not in the document" from a field that is missing. There
+// is no raw answer, no tenant and no document id (it is the one in the URL).
+type extractionResponse struct {
+	DocType          string    `json:"doc_type"`
+	Parties          []string  `json:"parties"`
+	AmountCents      *int64    `json:"amount_cents"`
+	Currency         *string   `json:"currency"`
+	StartDate        *string   `json:"start_date"`
+	EndDate          *string   `json:"end_date"`
+	NoticePeriodDays *int      `json:"notice_period_days"`
+	Model            string    `json:"model"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+// documentDetailResponse is a document plus its extraction, which is null until
+// the document is analyzed. Only the detail has it: a list page can have many
+// documents, and the list stays light.
+type documentDetailResponse struct {
+	documentResponse
+	Extraction *extractionResponse `json:"extraction"`
+}
+
+func toDetailResponse(d Detail) documentDetailResponse {
+	out := documentDetailResponse{documentResponse: toResponse(d.Document)}
+
+	if e := d.Extraction; e != nil {
+		out.Extraction = &extractionResponse{
+			DocType:          e.DocType,
+			Parties:          e.Parties,
+			AmountCents:      e.AmountCents,
+			Currency:         e.Currency,
+			StartDate:        e.StartDate,
+			EndDate:          e.EndDate,
+			NoticePeriodDays: e.NoticePeriodDays,
+			Model:            e.Model,
+			CreatedAt:        e.CreatedAt,
+		}
+	}
+
+	return out
 }
 
 func toResponse(d Document) documentResponse {
@@ -171,7 +214,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The tenant comes from the session, never from the request.
-	doc, err := h.docs.Get(r.Context(), account.TenantID, id)
+	doc, err := h.docs.GetDetail(r.Context(), account.TenantID, id)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		platform.WriteProblem(w, http.StatusNotFound, "document not found")
@@ -184,7 +227,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, toResponse(doc))
+	platform.WriteJSON(w, http.StatusOK, toDetailResponse(doc))
 }
 
 // downloadResponse is a temporary link to the file. Browsers open it to

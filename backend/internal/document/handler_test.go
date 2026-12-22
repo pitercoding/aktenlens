@@ -344,8 +344,8 @@ func (failingService) Upload(context.Context, document.UploadInput) (document.Do
 	return document.Document{}, errors.New(secretDetail)
 }
 
-func (failingService) Get(context.Context, uuid.UUID, uuid.UUID) (document.Document, error) {
-	return document.Document{}, errors.New(secretDetail)
+func (failingService) GetDetail(context.Context, uuid.UUID, uuid.UUID) (document.Detail, error) {
+	return document.Detail{}, errors.New(secretDetail)
 }
 
 func (failingService) Delete(context.Context, document.DeleteInput) error {
@@ -500,9 +500,13 @@ func TestGetEndpoint(t *testing.T) {
 		if got["id"] != id || got["filename"] != "contract.pdf" || got["status"] != "uploaded" {
 			t.Fatalf("unexpected body: %v", got)
 		}
-		// Same 7 fields as the upload answer: no storage key, no tenant.
-		if len(got) != 7 {
-			t.Fatalf("expected 7 fields, got %v", got)
+		// The 7 fields of the upload answer (no storage key, no tenant), plus the
+		// extraction, which is null until the AI has read the document.
+		if len(got) != 8 {
+			t.Fatalf("expected 8 fields, got %v", got)
+		}
+		if value, present := got["extraction"]; !present || value != nil {
+			t.Fatalf("expected an extraction that is present and null, got %v (present %v)", value, present)
 		}
 		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 			t.Fatalf("expected Cache-Control no-store, got %q", cc)
@@ -536,6 +540,148 @@ func TestGetEndpoint(t *testing.T) {
 		a := newAPIWorld(t)
 
 		requireStatus(t, a.get("not-a-uuid", a.token), http.StatusNotFound)
+	})
+}
+
+// analyzed gives a document the extraction that the worker would save. The
+// parties are given as JSON, so a test can put anything in them.
+func (a apiWorld) analyzed(t *testing.T, id, partiesJSON string) {
+	t.Helper()
+
+	exec(t, a.pool, `INSERT INTO extractions
+		(document_id, tenant_id, doc_type, parties, amount_cents, currency, start_date, end_date, notice_period_days, raw, model)
+		SELECT id, tenant_id, 'contract', $2::jsonb, 1250000, 'EUR', '2026-01-01', '2026-12-31', 90,
+			'{"internal":"raw-answer-of-the-model"}', 'fake-model'
+		FROM documents WHERE id = $1`, uuid.MustParse(id), partiesJSON)
+	exec(t, a.pool, `UPDATE documents SET status = 'analyzed' WHERE id = $1`, uuid.MustParse(id))
+}
+
+func TestGetEndpointShowsTheExtraction(t *testing.T) {
+	t.Run("an analyzed document shows what the AI found", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("contract"))
+		a.analyzed(t, id, `["Acme GmbH","Beta AG"]`)
+
+		rec := a.get(id, a.token)
+
+		requireStatus(t, rec, http.StatusOK)
+		body := decode(t, rec)
+		if body["status"] != "analyzed" {
+			t.Fatalf("expected analyzed, got %v", body["status"])
+		}
+
+		got, ok := body["extraction"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected an extraction object, got %v", body["extraction"])
+		}
+		parties, _ := got["parties"].([]any)
+		if got["doc_type"] != "contract" || len(parties) != 2 || parties[0] != "Acme GmbH" ||
+			got["amount_cents"] != float64(1250000) || got["currency"] != "EUR" ||
+			got["start_date"] != "2026-01-01" || got["end_date"] != "2026-12-31" ||
+			got["notice_period_days"] != float64(90) || got["model"] != "fake-model" {
+			t.Fatalf("unexpected extraction: %v", got)
+		}
+		if _, err := time.Parse(time.RFC3339, got["created_at"].(string)); err != nil {
+			t.Fatalf("created_at must be a date-time, got %v", got["created_at"])
+		}
+	})
+
+	// The raw answer of the model is for us (to audit and to improve the
+	// prompt), not for the client: it is the least filtered thing we hold.
+	t.Run("the raw answer of the model is never shown", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("contract"))
+		a.analyzed(t, id, `["Acme GmbH"]`)
+
+		rec := a.get(id, a.token)
+
+		if strings.Contains(rec.Body.String(), "raw-answer-of-the-model") || strings.Contains(rec.Body.String(), `"raw"`) {
+			t.Fatalf("the raw answer leaked: %s", rec.Body.String())
+		}
+		got := decode(t, rec)["extraction"].(map[string]any)
+		for _, internal := range []string{"raw", "tenant_id", "document_id"} {
+			if _, present := got[internal]; present {
+				t.Fatalf("the extraction must not show %q", internal)
+			}
+		}
+	})
+
+	t.Run("fields the AI did not find are null, not missing", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("report"))
+		exec(t, a.pool, `INSERT INTO extractions (document_id, tenant_id, doc_type, parties, raw, model)
+			SELECT id, tenant_id, 'report', '[]', '{}', 'fake-model' FROM documents WHERE id = $1`, uuid.MustParse(id))
+
+		got := decode(t, a.get(id, a.token))["extraction"].(map[string]any)
+
+		for _, field := range []string{"amount_cents", "currency", "start_date", "end_date", "notice_period_days"} {
+			if value, present := got[field]; !present || value != nil {
+				t.Fatalf("expected %s to be present and null, got %v (present %v)", field, value, present)
+			}
+		}
+		if parties, ok := got["parties"].([]any); !ok || len(parties) != 0 {
+			t.Fatalf("expected an empty list of parties, got %v", got["parties"])
+		}
+	})
+
+	// The names come from the AI, which read a stranger's document. They are
+	// data, and the JSON encoding keeps them from being read as HTML.
+	t.Run("text from the document is JSON data, never markup", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("evil"))
+		a.analyzed(t, id, `["<script>alert(1)</script> Acme"]`)
+
+		rec := a.get(id, a.token)
+
+		if strings.Contains(rec.Body.String(), "<script>") {
+			t.Fatalf("a raw tag in the body: %s", rec.Body.String())
+		}
+		parties := decode(t, rec)["extraction"].(map[string]any)["parties"].([]any)
+		if parties[0] != "<script>alert(1)</script> Acme" {
+			t.Fatalf("the name must come back unchanged once decoded, got %v", parties[0])
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			t.Fatalf("expected JSON, got %q", ct)
+		}
+	})
+
+	// The extraction is looked up with the tenant of the session, after the
+	// document itself: another tenant gets the same 404 as for an unknown id.
+	t.Run("another tenant cannot read the extraction", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("secret"))
+		a.analyzed(t, id, `["Secret GmbH"]`)
+		bob := a.signInAs(t, "bob@example.com")
+
+		foreign := a.get(id, bob)
+		unknown := a.get(uuid.NewString(), bob)
+
+		requireStatus(t, foreign, http.StatusNotFound)
+		if foreign.Body.String() != unknown.Body.String() {
+			t.Fatalf("answers differ: %q vs %q", foreign.Body.String(), unknown.Body.String())
+		}
+		if strings.Contains(foreign.Body.String(), "Secret GmbH") {
+			t.Fatalf("the extraction leaked: %s", foreign.Body.String())
+		}
+	})
+
+	// The list stays light: one page can have many documents, so the extraction
+	// is only on the detail. The upload and reprocess answers are unchanged too.
+	t.Run("the list does not carry the extraction", func(t *testing.T) {
+		a := newAPIWorld(t)
+		id := a.uploadAs(t, a.token, pdf("contract"))
+		a.analyzed(t, id, `["Acme GmbH"]`)
+
+		rec := a.list("", a.token)
+
+		requireStatus(t, rec, http.StatusOK)
+		item := decode(t, rec)["items"].([]any)[0].(map[string]any)
+		if _, present := item["extraction"]; present {
+			t.Fatalf("the list must not show the extraction: %v", item)
+		}
+		if len(item) != 7 {
+			t.Fatalf("expected the 7 usual fields, got %v", item)
+		}
 	})
 }
 

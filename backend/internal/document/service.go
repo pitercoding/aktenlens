@@ -2,6 +2,7 @@ package document
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -114,6 +115,30 @@ func fromRow(row store.Document) Document {
 	}
 }
 
+// Extraction is what the AI found in a document. It has only what a client may
+// see: the raw answer of the model stays in the database, for us.
+type Extraction struct {
+	DocType string
+	Parties []string
+	// AmountCents and Currency come together, or are both nil.
+	AmountCents *int64
+	Currency    *string
+	// The dates are "YYYY-MM-DD", or nil when the document does not say.
+	StartDate        *string
+	EndDate          *string
+	NoticePeriodDays *int
+	// Model is the AI model that answered.
+	Model     string
+	CreatedAt time.Time
+}
+
+// Detail is a document with its extraction. Extraction is nil until the
+// document has been analyzed.
+type Detail struct {
+	Document
+	Extraction *Extraction
+}
+
 // Service holds the document use cases.
 type Service struct {
 	pool    *pgxpool.Pool
@@ -210,6 +235,69 @@ func (s *Service) Get(ctx context.Context, tenantID, id uuid.UUID) (Document, er
 	}
 
 	return fromRow(row), nil
+}
+
+// GetDetail returns a document of the tenant with its extraction (nil if it has
+// none yet). The document is read first with the tenant: for another tenant it
+// is ErrNotFound, and the extraction is never looked up.
+func (s *Service) GetDetail(ctx context.Context, tenantID, id uuid.UUID) (Detail, error) {
+	doc, err := s.Get(ctx, tenantID, id)
+	if err != nil {
+		return Detail{}, err
+	}
+
+	// The extraction is tenant-scoped too, a second barrier.
+	row, err := store.New(s.pool).GetExtraction(ctx, store.GetExtractionParams{TenantID: tenantID, DocumentID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Detail{Document: doc}, nil
+	}
+	if err != nil {
+		return Detail{}, fmt.Errorf("document: get extraction: %w", err)
+	}
+
+	extraction, err := extractionFromRow(row)
+	if err != nil {
+		return Detail{}, err
+	}
+
+	return Detail{Document: doc, Extraction: &extraction}, nil
+}
+
+func extractionFromRow(row store.Extraction) (Extraction, error) {
+	// An empty list stays an empty list ([]), never null.
+	parties := []string{}
+	if err := json.Unmarshal(row.Parties, &parties); err != nil {
+		return Extraction{}, fmt.Errorf("document: read the parties: %w", err)
+	}
+
+	var notice *int
+	if row.NoticePeriodDays != nil {
+		n := int(*row.NoticePeriodDays)
+		notice = &n
+	}
+
+	return Extraction{
+		DocType:          row.DocType,
+		Parties:          parties,
+		AmountCents:      row.AmountCents,
+		Currency:         row.Currency,
+		StartDate:        formatDate(row.StartDate),
+		EndDate:          formatDate(row.EndDate),
+		NoticePeriodDays: notice,
+		Model:            row.Model,
+		CreatedAt:        row.CreatedAt,
+	}, nil
+}
+
+// formatDate shows a date column as "YYYY-MM-DD", or nil for NULL.
+func formatDate(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+
+	s := t.Format("2006-01-02")
+
+	return &s
 }
 
 // ListInput says which documents to list. Zero values mean "no filter" (and
