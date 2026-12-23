@@ -128,27 +128,35 @@ func (o *OpenAI) Extract(ctx context.Context, text string) (Output, error) {
 	return o.output(body)
 }
 
-// output turns the body of a 200 answer into an Output.
-func (o *OpenAI) output(body []byte) (Output, error) {
+// chatReply is what we use from a finished chat answer.
+type chatReply struct {
+	content string
+	model   string
+	usage   Usage
+}
+
+// parseChat reads the body of a 200 answer of the chat completions API and
+// refuses one that is missing, refused or cut short.
+func parseChat(body []byte) (chatReply, error) {
 	var resp chatResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return Output{}, fmt.Errorf("%w: the answer is not JSON", ErrUnavailable)
+		return chatReply{}, fmt.Errorf("%w: the answer is not JSON", ErrUnavailable)
 	}
 
 	if len(resp.Choices) == 0 {
-		return Output{}, fmt.Errorf("%w: the provider gave no answer", ErrInvalidResult)
+		return chatReply{}, fmt.Errorf("%w: the provider gave no answer", ErrInvalidResult)
 	}
 	choice := resp.Choices[0]
 
 	// The model may refuse (for example for a safety reason). What it says is
 	// not kept: it could echo the document.
 	if choice.Message.Refusal != nil && *choice.Message.Refusal != "" {
-		return Output{}, fmt.Errorf("%w: the model refused to answer", ErrInvalidResult)
+		return chatReply{}, fmt.Errorf("%w: the model refused to answer", ErrInvalidResult)
 	}
 	// "stop" is a finished answer. "length" is one cut by the token limit, and
 	// "content_filter" one blocked by the provider: both are incomplete.
 	if choice.FinishReason != "stop" {
-		return Output{}, fmt.Errorf("%w: the answer is not complete (%s)", ErrInvalidResult, safeWord(choice.FinishReason))
+		return chatReply{}, fmt.Errorf("%w: the answer is not complete (%s)", ErrInvalidResult, safeWord(choice.FinishReason))
 	}
 
 	var content string
@@ -156,16 +164,30 @@ func (o *OpenAI) output(body []byte) (Output, error) {
 		content = *choice.Message.Content
 	}
 
-	result, err := Parse([]byte(content))
+	return chatReply{
+		content: content,
+		model:   resp.Model,
+		usage:   Usage{InputTokens: max(resp.Usage.PromptTokens, 0), OutputTokens: max(resp.Usage.CompletionTokens, 0)},
+	}, nil
+}
+
+// output turns the body of a 200 answer into an Output.
+func (o *OpenAI) output(body []byte) (Output, error) {
+	reply, err := parseChat(body)
+	if err != nil {
+		return Output{}, err
+	}
+
+	result, err := Parse([]byte(reply.content))
 	if err != nil {
 		return Output{}, err
 	}
 
 	return Output{
 		Result: result,
-		Raw:    []byte(content),
-		Usage:  Usage{InputTokens: max(resp.Usage.PromptTokens, 0), OutputTokens: max(resp.Usage.CompletionTokens, 0)},
-		Model:  o.modelName(resp.Model),
+		Raw:    []byte(reply.content),
+		Usage:  reply.usage,
+		Model:  o.modelName(reply.model),
 	}, nil
 }
 
