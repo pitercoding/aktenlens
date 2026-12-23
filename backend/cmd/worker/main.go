@@ -73,12 +73,12 @@ func run() error {
 		return err
 	}
 
-	analyzer, budget, err := worker.NewAnalysis(llmCfg, pool)
+	analyzer, embedder, budget, err := worker.NewAnalysis(llmCfg, pool)
 	if err != nil {
 		return err
 	}
 
-	p, err := worker.New(cfg, pool, files, extractor, analyzer, budget)
+	p, err := worker.New(cfg, pool, files, extractor, analyzer, embedder, budget)
 	if err != nil {
 		return err
 	}

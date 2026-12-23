@@ -359,3 +359,27 @@ func (q *Queries) ResetFailedDocument(ctx context.Context, arg ResetFailedDocume
 	}
 	return result.RowsAffected(), nil
 }
+
+const resetFailedEmbedding = `-- name: ResetFailedEmbedding :execrows
+UPDATE documents
+SET status = 'analyzed'
+WHERE tenant_id = $1
+    AND id = $2
+    AND status = 'failed'
+`
+
+type ResetFailedEmbeddingParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+// Reprocess a document whose EMBEDDINGS failed: its analysis is saved, so it
+// goes back to "analyzed" and only the embeddings are made again. Only from
+// "failed". Tenant-scoped.
+func (q *Queries) ResetFailedEmbedding(ctx context.Context, arg ResetFailedEmbeddingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resetFailedEmbedding, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

@@ -131,7 +131,7 @@ func TestReprocessEndpoint(t *testing.T) {
 	t.Run("a document that is not stuck gets 409 with another message", func(t *testing.T) {
 		a := newAPIWorld(t)
 		id := a.uploadAs(t, a.token, pdf("alice"))
-		exec(t, a.pool, `UPDATE documents SET status = 'analyzed' WHERE id = $1`, uuid.MustParse(id))
+		exec(t, a.pool, `UPDATE documents SET status = 'ready' WHERE id = $1`, uuid.MustParse(id))
 		exec(t, a.pool, `UPDATE jobs SET status = 'succeeded' WHERE document_id = $1`, uuid.MustParse(id))
 
 		rec := a.reprocess(id, a.token)

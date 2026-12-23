@@ -77,8 +77,8 @@ var (
 	// processed. Asking again is harmless, and it does nothing.
 	ErrInProgress = errors.New("document: already being processed")
 
-	// ErrNotReprocessable means the document is not stuck: its analysis is done
-	// (analyzed or ready), so there is nothing to repair.
+	// ErrNotReprocessable means the document is not stuck: it is ready, so there
+	// is nothing to repair.
 	ErrNotReprocessable = errors.New("document: cannot be reprocessed in its current status")
 )
 
@@ -597,10 +597,11 @@ type ReprocessInput struct {
 //     is older than the queue);
 //   - "text_extracted": the analysis restarts (its job was given up on, or the
 //     document reached this status before the analysis existed);
-//   - "failed": it depends on where it failed. If the text is already saved, the
-//     analysis failed, so the document goes back to "text_extracted" and the PDF
-//     is not read again. If there is no text, the extraction failed, so the
-//     document goes back to "uploaded".
+//   - "analyzed": the embeddings restart, for the same two reasons;
+//   - "failed": it depends on where it failed, so that finished (and paid) work
+//     is not done again. With an extraction saved, the embeddings failed: back to
+//     "analyzed". With only the text, the analysis failed: back to
+//     "text_extracted". With nothing, the extraction failed: back to "uploaded".
 //
 // The job row is restarted, not duplicated, so a document always has one job
 // per kind and "its job is dead" is never about an older run. Everything
@@ -688,7 +689,17 @@ func reprocessKind(ctx context.Context, q *store.Queries, in ReprocessInput, sta
 		return jobs.KindExtractText, nil
 	case "text_extracted":
 		return jobs.KindAnalyze, nil
+	case "analyzed":
+		return jobs.KindEmbed, nil
 	case "failed":
+		_, err := q.GetExtraction(ctx, store.GetExtractionParams{TenantID: in.TenantID, DocumentID: in.ID})
+		if err == nil {
+			return jobs.KindEmbed, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", fmt.Errorf("document: reprocess: %w", err)
+		}
+
 		hasText, err := q.HasDocumentText(ctx, store.HasDocumentTextParams{TenantID: in.TenantID, DocumentID: in.ID})
 		if err != nil {
 			return "", fmt.Errorf("document: reprocess: %w", err)
@@ -707,9 +718,12 @@ func reprocessKind(ctx context.Context, q *store.Queries, in ReprocessInput, sta
 func resetFailed(ctx context.Context, q *store.Queries, in ReprocessInput, kind string) error {
 	var err error
 
-	if kind == jobs.KindAnalyze {
+	switch kind {
+	case jobs.KindEmbed:
+		_, err = q.ResetFailedEmbedding(ctx, store.ResetFailedEmbeddingParams{TenantID: in.TenantID, ID: in.ID})
+	case jobs.KindAnalyze:
 		_, err = q.ResetFailedAnalysis(ctx, store.ResetFailedAnalysisParams{TenantID: in.TenantID, ID: in.ID})
-	} else {
+	default:
 		_, err = q.ResetFailedDocument(ctx, store.ResetFailedDocumentParams{TenantID: in.TenantID, ID: in.ID})
 	}
 	if err != nil {

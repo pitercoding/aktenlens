@@ -568,3 +568,41 @@ func jsonEqual(t *testing.T, a, b []byte) bool {
 
 	return string(xb) == string(yb)
 }
+
+// The next step of the pipeline is queued together with the result.
+func TestAnalyzeQueuesTheEmbeddings(t *testing.T) {
+	ctx := context.Background()
+	w := newAnalyzeWorld(t, 20)
+	doc := w.textExtracted(t, storedText)
+	job := w.claimAnalyze(t, doc)
+
+	embedJobs := func() (n int) {
+		t.Helper()
+
+		err := w.pool.QueryRow(ctx,
+			`SELECT count(*) FROM jobs WHERE document_id = $1 AND kind = 'embed' AND status = 'queued'`, doc.ID).Scan(&n)
+		if err != nil {
+			t.Fatalf("count: %v", err)
+		}
+
+		return n
+	}
+
+	if err := w.handler.Handle(ctx, job); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if n := embedJobs(); n != 1 {
+		t.Fatalf("expected 1 queued embed job, got %d", n)
+	}
+
+	// A repeated run must not start a finished embed job again.
+	if _, err := w.pool.Exec(ctx, `UPDATE jobs SET status = 'succeeded' WHERE kind = 'embed'`); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if err := w.handler.Handle(ctx, job); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if n := embedJobs(); n != 0 {
+		t.Fatalf("the embeddings were queued again (%d)", n)
+	}
+}

@@ -115,7 +115,7 @@ func newEmbeddedWorker(cfg worker.Config, llm analyze.Config, db *pgxpool.Pool, 
 		return nil, errors.New("WORKER_EMBEDDED=true needs a storage: set STORAGE_DRIVER")
 	}
 
-	analyzer, budget, err := worker.NewAnalysis(llm, db)
+	analyzer, embedder, budget, err := worker.NewAnalysis(llm, db)
 	if err != nil {
 		return nil, err
 	}
@@ -128,5 +128,5 @@ func newEmbeddedWorker(cfg worker.Config, llm analyze.Config, db *pgxpool.Pool, 
 		return nil, err
 	}
 
-	return worker.New(cfg, db, st, extractor, analyzer, budget)
+	return worker.New(cfg, db, st, extractor, analyzer, embedder, budget)
 }

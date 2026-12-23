@@ -73,6 +73,8 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-fake}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
+      # Makes the vectors of the search. Empty = the default.
+      OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-}
       LLM_DAILY_CALL_LIMIT: ${LLM_DAILY_CALL_LIMIT:-20}
     volumes:
       - aktenlens-uploads:/data/uploads

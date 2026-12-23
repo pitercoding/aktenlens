@@ -246,6 +246,12 @@ func (h *Analyze) save(ctx context.Context, job jobs.Job, e *extraction) error {
 		if err != nil {
 			return fmt.Errorf("write the audit entry: %w", err)
 		}
+
+		// The next step, queued in this same transaction. Only when the step
+		// really happened, so a repeated run does not queue it again.
+		if err := queueNext(ctx, q, job, jobs.KindEmbed); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
