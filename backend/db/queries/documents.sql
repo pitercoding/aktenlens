@@ -31,27 +31,44 @@ WHERE tenant_id = sqlc.arg(tenant_id)
 -- Tenant-scoped. Newest first, with "keyset" pagination: the next page starts
 -- after the (created_at, id) of the last row of the previous one. No OFFSET.
 -- Every filter is optional: a NULL parameter means "do not filter".
+-- The extraction filters need the join. It is a LEFT JOIN so that a document
+-- with no extraction yet is still listed when no such filter is given; with a
+-- filter, its NULL columns never match. "after" and "before" are strict.
 -- name: ListDocuments :many
-SELECT *
-FROM documents
-WHERE tenant_id = sqlc.arg(tenant_id)
+SELECT d.*
+FROM documents d
+    LEFT JOIN extractions e ON e.document_id = d.id
+    AND e.tenant_id = d.tenant_id
+WHERE d.tenant_id = sqlc.arg(tenant_id)
     AND (
         sqlc.narg(status)::text IS NULL
-        OR status = sqlc.narg(status)::text
+        OR d.status = sqlc.narg(status)::text
     )
     AND (
         sqlc.narg(filename_pattern)::text IS NULL
-        OR filename ILIKE sqlc.narg(filename_pattern)::text
+        OR d.filename ILIKE sqlc.narg(filename_pattern)::text
+    )
+    AND (
+        sqlc.narg(doc_type)::text IS NULL
+        OR e.doc_type = sqlc.narg(doc_type)::text
+    )
+    AND (
+        sqlc.narg(expires_after)::date IS NULL
+        OR e.end_date > sqlc.narg(expires_after)::date
+    )
+    AND (
+        sqlc.narg(expires_before)::date IS NULL
+        OR e.end_date < sqlc.narg(expires_before)::date
     )
     AND (
         sqlc.narg(after_created_at)::timestamptz IS NULL
-        OR (created_at, id) < (
+        OR (d.created_at, d.id) < (
             sqlc.narg(after_created_at)::timestamptz,
             sqlc.narg(after_id)::uuid
         )
     )
-ORDER BY created_at DESC,
-    id DESC
+ORDER BY d.created_at DESC,
+    d.id DESC
 LIMIT sqlc.arg(row_limit);
 
 -- Tenant-scoped. Returns the storage key so the caller can delete the file.

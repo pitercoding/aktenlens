@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
@@ -55,6 +56,7 @@ var (
 	ErrInvalidLimit  = errors.New("document: limit must be between 1 and 100")
 	ErrInvalidStatus = errors.New("document: unknown status")
 	ErrInvalidQuery  = errors.New("document: search text is too long")
+	ErrInvalidType   = errors.New("document: unknown document type")
 )
 
 // validStatuses are the values allowed by the CHECK in migration 00003.
@@ -308,6 +310,12 @@ type ListInput struct {
 	After    *Cursor // nil means the first page
 	Status   string  // "" means any status
 	Query    string  // part of the file name, "" means any name
+
+	// The filters below look at what the AI found, so a document that was not
+	// analyzed yet never matches them.
+	DocType       string     // one of analyze.DocTypes, "" means any type
+	ExpiresAfter  *time.Time // the end date is later than this day
+	ExpiresBefore *time.Time // the end date is earlier than this day
 }
 
 // Page is one page of documents, newest first. Next is nil on the last page.
@@ -327,7 +335,19 @@ func (s *Service) List(ctx context.Context, in ListInput) (Page, error) {
 	}
 
 	// One extra row tells us whether there is a next page, without a COUNT.
-	params := store.ListDocumentsParams{TenantID: in.TenantID, RowLimit: int32(limit) + 1}
+	params := store.ListDocumentsParams{
+		TenantID:      in.TenantID,
+		RowLimit:      int32(limit) + 1,
+		ExpiresAfter:  in.ExpiresAfter,
+		ExpiresBefore: in.ExpiresBefore,
+	}
+
+	if in.DocType != "" {
+		if !slices.Contains(analyze.DocTypes, in.DocType) {
+			return Page{}, ErrInvalidType
+		}
+		params.DocType = &in.DocType
+	}
 
 	if in.Status != "" {
 		if !slices.Contains(validStatuses, in.Status) {

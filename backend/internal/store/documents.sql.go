@@ -122,33 +122,50 @@ func (q *Queries) GetDocument(ctx context.Context, arg GetDocumentParams) (Docum
 }
 
 const listDocuments = `-- name: ListDocuments :many
-SELECT id, tenant_id, uploaded_by, filename, storage_key, sha256, size_bytes, status, created_at
-FROM documents
-WHERE tenant_id = $1
+SELECT d.id, d.tenant_id, d.uploaded_by, d.filename, d.storage_key, d.sha256, d.size_bytes, d.status, d.created_at
+FROM documents d
+    LEFT JOIN extractions e ON e.document_id = d.id
+    AND e.tenant_id = d.tenant_id
+WHERE d.tenant_id = $1
     AND (
         $2::text IS NULL
-        OR status = $2::text
+        OR d.status = $2::text
     )
     AND (
         $3::text IS NULL
-        OR filename ILIKE $3::text
+        OR d.filename ILIKE $3::text
     )
     AND (
-        $4::timestamptz IS NULL
-        OR (created_at, id) < (
-            $4::timestamptz,
-            $5::uuid
+        $4::text IS NULL
+        OR e.doc_type = $4::text
+    )
+    AND (
+        $5::date IS NULL
+        OR e.end_date > $5::date
+    )
+    AND (
+        $6::date IS NULL
+        OR e.end_date < $6::date
+    )
+    AND (
+        $7::timestamptz IS NULL
+        OR (d.created_at, d.id) < (
+            $7::timestamptz,
+            $8::uuid
         )
     )
-ORDER BY created_at DESC,
-    id DESC
-LIMIT $6
+ORDER BY d.created_at DESC,
+    d.id DESC
+LIMIT $9
 `
 
 type ListDocumentsParams struct {
 	TenantID        uuid.UUID
 	Status          *string
 	FilenamePattern *string
+	DocType         *string
+	ExpiresAfter    *time.Time
+	ExpiresBefore   *time.Time
 	AfterCreatedAt  *time.Time
 	AfterID         *uuid.UUID
 	RowLimit        int32
@@ -157,11 +174,17 @@ type ListDocumentsParams struct {
 // Tenant-scoped. Newest first, with "keyset" pagination: the next page starts
 // after the (created_at, id) of the last row of the previous one. No OFFSET.
 // Every filter is optional: a NULL parameter means "do not filter".
+// The extraction filters need the join. It is a LEFT JOIN so that a document
+// with no extraction yet is still listed when no such filter is given; with a
+// filter, its NULL columns never match. "after" and "before" are strict.
 func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([]Document, error) {
 	rows, err := q.db.Query(ctx, listDocuments,
 		arg.TenantID,
 		arg.Status,
 		arg.FilenamePattern,
+		arg.DocType,
+		arg.ExpiresAfter,
+		arg.ExpiresBefore,
 		arg.AfterCreatedAt,
 		arg.AfterID,
 		arg.RowLimit,
