@@ -19,6 +19,17 @@ type AuditLog struct {
 	CreatedAt time.Time
 }
 
+type Chunk struct {
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	DocumentID uuid.UUID
+	Position   int32
+	Content    string
+	Embedding  string
+	Model      string
+	CreatedAt  time.Time
+}
+
 type Document struct {
 	ID         uuid.UUID
 	TenantID   uuid.UUID
@@ -70,11 +81,13 @@ type Job struct {
 }
 
 type LlmUsage struct {
-	TenantID     uuid.UUID
-	Day          time.Time
-	Calls        int32
-	InputTokens  int64
-	OutputTokens int64
+	TenantID        uuid.UUID
+	Day             time.Time
+	Calls           int32
+	InputTokens     int64
+	OutputTokens    int64
+	AskCalls        int32
+	EmbeddingTokens int64
 }
 
 type Membership struct {

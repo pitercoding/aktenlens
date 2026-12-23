@@ -126,3 +126,13 @@ SET status = 'text_extracted'
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND id = sqlc.arg(id)
     AND status = 'failed';
+
+-- The embeddings are saved: the document can be searched. Like the other steps:
+-- tenant-scoped, only from the right status, and the rows changed say if the
+-- step really happened.
+-- name: MarkDocumentReady :execrows
+UPDATE documents
+SET status = 'ready'
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND id = sqlc.arg(id)
+    AND status = 'analyzed';

@@ -115,7 +115,7 @@ func TestJobsSchema(t *testing.T) {
 	t.Run("kind must be one of the known values", func(t *testing.T) {
 		w := newWorld(t)
 
-		for _, kind := range []string{"extract_text", "analyze"} {
+		for _, kind := range []string{"extract_text", "analyze", "embed"} {
 			j := valid(w)
 			j.Kind = kind
 

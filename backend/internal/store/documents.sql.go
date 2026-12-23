@@ -263,6 +263,30 @@ func (q *Queries) MarkDocumentFailed(ctx context.Context, arg MarkDocumentFailed
 	return result.RowsAffected(), nil
 }
 
+const markDocumentReady = `-- name: MarkDocumentReady :execrows
+UPDATE documents
+SET status = 'ready'
+WHERE tenant_id = $1
+    AND id = $2
+    AND status = 'analyzed'
+`
+
+type MarkDocumentReadyParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+// The embeddings are saved: the document can be searched. Like the other steps:
+// tenant-scoped, only from the right status, and the rows changed say if the
+// step really happened.
+func (q *Queries) MarkDocumentReady(ctx context.Context, arg MarkDocumentReadyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDocumentReady, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markDocumentTextExtracted = `-- name: MarkDocumentTextExtracted :execrows
 UPDATE documents
 SET status = 'text_extracted'
