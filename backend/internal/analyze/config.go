@@ -29,6 +29,7 @@ const (
 	minMaxInputChars      = 1000
 	maxMaxInputChars      = 500000
 	defaultDailyCallLimit = 20
+	defaultDailyAskLimit  = 20
 	maxDailyCallLimit     = 100000
 	maxModelChars         = 100
 	// Its vectors have store.EmbeddingDims numbers.
@@ -61,6 +62,9 @@ type Config struct {
 	// DailyCallLimit is how many calls each tenant may make per day. 0 means
 	// none: the AI is off.
 	DailyCallLimit int
+
+	// DailyAskLimit is how many questions each tenant may ask per day.
+	DailyAskLimit int
 }
 
 // String lists the settings without the key, so a Config that is printed or
@@ -71,8 +75,8 @@ func (c Config) String() string {
 		key = "set"
 	}
 
-	return fmt.Sprintf("analyze.Config{Provider:%s Model:%s EmbeddingModel:%s BaseURL:%s OpenAIKey:%s Timeout:%s MaxInputChars:%d DailyCallLimit:%d}",
-		c.Provider, c.Model, c.EmbeddingModel, c.BaseURL, key, c.Timeout, c.MaxInputChars, c.DailyCallLimit)
+	return fmt.Sprintf("analyze.Config{Provider:%s Model:%s EmbeddingModel:%s BaseURL:%s OpenAIKey:%s Timeout:%s MaxInputChars:%d DailyCallLimit:%d DailyAskLimit:%d}",
+		c.Provider, c.Model, c.EmbeddingModel, c.BaseURL, key, c.Timeout, c.MaxInputChars, c.DailyCallLimit, c.DailyAskLimit)
 }
 
 // GoString makes %#v safe too (fmt does not use String for it).
@@ -101,6 +105,10 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 
 	if cfg.DailyCallLimit, err = parseInt(getenv("LLM_DAILY_CALL_LIMIT"), defaultDailyCallLimit, 0, maxDailyCallLimit); err != nil {
 		return Config{}, fmt.Errorf("LLM_DAILY_CALL_LIMIT: %w", err)
+	}
+
+	if cfg.DailyAskLimit, err = parseInt(getenv("LLM_DAILY_ASK_LIMIT"), defaultDailyAskLimit, 0, maxDailyCallLimit); err != nil {
+		return Config{}, fmt.Errorf("LLM_DAILY_ASK_LIMIT: %w", err)
 	}
 
 	if cfg.Provider != ProviderOpenAI {

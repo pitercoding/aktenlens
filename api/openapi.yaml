@@ -56,6 +56,11 @@ tags:
       PDF files of the caller's own tenant. These endpoints exist only when the
       server has file storage configured; otherwise they answer `404`. Their
       text is extracted in the background, a few seconds after the upload.
+  - name: Ask
+    description: |
+      Questions about the documents of the caller's own tenant, answered by the
+      AI from their text only. Like Documents, it exists only when the server has
+      file storage configured.
 
 paths:
   /healthz:
@@ -755,6 +760,93 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/ask:
+    post:
+      tags: [Ask]
+      operationId: askQuestion
+      summary: Ask a question about the documents
+      description: |
+        Looks for the pieces of text of the tenant's `ready` documents that are
+        closest to the question and lets the AI answer from them only. Every
+        member may ask. The tenant comes from the session.
+
+        When the documents do not say, `answered` is `false`, `answer` is empty
+        and there are no citations. This is also the answer when there is no
+        `ready` document; then the AI is not called and nothing is counted.
+
+        The citations are built by the server from the stored text, not from
+        what the model wrote. The answer itself comes from an AI: check it
+        against the excerpts before relying on it.
+
+        Each tenant has a daily number of questions, counted apart from the
+        processing of documents, and each user may send 10 per minute. The
+        audit log records that a question was asked, never its text.
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AskRequest"
+            example:
+              question: When does the service contract end?
+      responses:
+        "200":
+          description: The answer, or that the documents do not say.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AskResponse"
+              example:
+                answered: true
+                answer: The contract ends on 31 December 2027.
+                citations:
+                  - document_id: 6f1c1c2e-2b1a-4a0e-9f0e-8a2f4a1d9b10
+                    filename: contract.pdf
+                    excerpt: This agreement ends on 31 December 2027.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CrossOriginBlocked"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          description: The AI gave an answer that cannot be used. Asking again may work.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Bad Gateway
+                status: 502
+                detail: the AI gave no usable answer, try again
+        "503":
+          description: The AI cannot be reached now.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Service Unavailable
+                status: 503
+                detail: the AI is not available, try again later
+
 components:
   securitySchemes:
     sessionCookie:
@@ -913,6 +1005,44 @@ components:
               description: Field name to a message. Fields are `tenant_name`, `email` and `password`.
               additionalProperties:
                 type: string
+
+    AskRequest:
+      type: object
+      additionalProperties: false
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 500
+
+    AskResponse:
+      type: object
+      required: [answered, answer, citations]
+      properties:
+        answered:
+          type: boolean
+          description: "`false` when the documents do not say."
+        answer:
+          type: string
+          description: Plain text written by an AI. Empty when not answered.
+        citations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Citation"
+
+    Citation:
+      type: object
+      required: [document_id, filename, excerpt]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+        excerpt:
+          type: string
+          description: The piece of the document's text, as stored. Untrusted data.
 
     DocumentStatus:
       type: string

@@ -27,7 +27,9 @@ var ErrBudgetExceeded = errors.New("analyze: the daily limit of AI calls was rea
 type Budget struct {
 	q     *store.Queries
 	limit int32
-	now   func() time.Time
+	// askLimit is the number of questions per tenant per day.
+	askLimit int
+	now      func() time.Time
 }
 
 // BudgetOption customizes a Budget.
@@ -36,6 +38,13 @@ type BudgetOption func(*Budget)
 // WithBudgetClock sets where the budget reads the current time. Tests use it.
 func WithBudgetClock(now func() time.Time) BudgetOption {
 	return func(b *Budget) { b.now = now }
+}
+
+// WithAskLimit sets how many questions each tenant may ask per day. Without it
+// there are none. Questions have their own counter, so asking never stops
+// documents from being processed.
+func WithAskLimit(limit int) BudgetOption {
+	return func(b *Budget) { b.askLimit = limit }
 }
 
 // NewBudget builds a Budget on the database pool. dailyLimit is the number of
@@ -48,6 +57,9 @@ func NewBudget(pool *pgxpool.Pool, dailyLimit int, opts ...BudgetOption) (*Budge
 	b := &Budget{q: store.New(pool), limit: int32(dailyLimit), now: time.Now} //nolint:gosec // G115: checked above
 	for _, opt := range opts {
 		opt(b)
+	}
+	if b.askLimit < 0 || b.askLimit > maxDailyCallLimit {
+		return nil, fmt.Errorf("analyze: the daily limit of questions must be from 0 to %d", maxDailyCallLimit)
 	}
 
 	return b, nil
@@ -154,6 +166,43 @@ func (b *Budget) RecordEmbedding(ctx context.Context, tenantID uuid.UUID, usage 
 	})
 	if err != nil {
 		return fmt.Errorf("analyze: record the embedding tokens: %w", err)
+	}
+
+	return nil
+}
+
+// ReserveAsk is like Reserve, for one question. A daily limit of 0 for the calls
+// turns the whole AI off, so it refuses questions too.
+func (b *Budget) ReserveAsk(ctx context.Context, tenantID uuid.UUID) (Reservation, error) {
+	if !b.Enabled() {
+		return Reservation{}, ErrBudgetExceeded
+	}
+
+	r := Reservation{TenantID: tenantID, Day: utcDay(b.now())}
+
+	n, err := b.q.ReserveAskCall(ctx, store.ReserveAskCallParams{
+		TenantID:  r.TenantID,
+		Day:       r.Day,
+		CallLimit: int32(b.askLimit), //nolint:gosec // G115: checked in NewBudget
+	})
+	if err != nil {
+		return Reservation{}, fmt.Errorf("analyze: reserve a question: %w", err)
+	}
+	if n == 0 {
+		return Reservation{}, ErrBudgetExceeded
+	}
+
+	return r, nil
+}
+
+// ReleaseAsk is like Release, for a question.
+func (b *Budget) ReleaseAsk(ctx context.Context, r Reservation) error {
+	if r.TenantID == uuid.Nil {
+		return errors.New("analyze: release a question: the reservation is empty")
+	}
+
+	if _, err := b.q.ReleaseAskCall(ctx, store.ReleaseAskCallParams{TenantID: r.TenantID, Day: r.Day}); err != nil {
+		return fmt.Errorf("analyze: release a question: %w", err)
 	}
 
 	return nil

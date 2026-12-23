@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 )
 
@@ -30,6 +31,10 @@ type config struct {
 	// Storage says where uploaded files live (see storage.Config). The worker
 	// reads the same settings.
 	Storage storage.Config
+
+	// LLM holds the AI settings, for the questions and for the embedded worker.
+	// main fills it with analyze.LoadConfig.
+	LLM analyze.Config
 }
 
 // loadConfig reads and validates the settings. getenv is os.Getenv in
