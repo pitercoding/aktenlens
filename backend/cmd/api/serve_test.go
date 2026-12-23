@@ -103,7 +103,7 @@ func TestServeRunsTheWorkerAndStopsIt(t *testing.T) {
 	}
 
 	pool, err := worker.New(worker.Config{Concurrency: 1, PollInterval: 10 * time.Millisecond},
-		db, files, &extract.Fake{Text: "hello"}, analyze.NewFake(), budget)
+		db, files, &extract.Fake{Text: "hello"}, analyze.NewFake(), analyze.NewFakeEmbedder(), budget)
 	if err != nil {
 		t.Fatalf("new worker: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestServeRunsTheWorkerAndStopsIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get document: %v", err)
 		}
-		if got.Status == "analyzed" {
+		if got.Status == "ready" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -142,7 +142,7 @@ func TestServeStopsTheWorkerWhenTheServerFails(t *testing.T) {
 	}
 
 	pool, err := worker.New(worker.Config{Concurrency: 1, PollInterval: 10 * time.Millisecond},
-		db, storage.NewMemory(), &extract.Fake{}, analyze.NewFake(), budget)
+		db, storage.NewMemory(), &extract.Fake{}, analyze.NewFake(), analyze.NewFakeEmbedder(), budget)
 	if err != nil {
 		t.Fatalf("new worker: %v", err)
 	}

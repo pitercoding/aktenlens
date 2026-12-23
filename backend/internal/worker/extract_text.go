@@ -152,7 +152,7 @@ func (h *ExtractText) save(ctx context.Context, job jobs.Job, text string) error
 		// The next step. It is queued in this same transaction: the text is saved
 		// and the analysis is queued, or neither. Only when the step really
 		// happened, so a repeated run does not queue the analysis again.
-		if err := queueAnalysis(ctx, q, job); err != nil {
+		if err := queueNext(ctx, q, job, jobs.KindAnalyze); err != nil {
 			return err
 		}
 	}
@@ -164,18 +164,18 @@ func (h *ExtractText) save(ctx context.Context, job jobs.Job, text string) error
 	return nil
 }
 
-// queueAnalysis puts the analyze job of the document in the queue. If an
-// analyze job already exists (an earlier run that finished or gave up), it is
-// started again: the text is new, so the analysis must run again. A job that is
+// queueNext puts the job of the next step of the document in the queue. If a job
+// of that kind already exists (an earlier run that finished or gave up), it is
+// started again: its input is new, so the step must run again. A job that is
 // queued or running is left alone.
-func queueAnalysis(ctx context.Context, q *store.Queries, job jobs.Job) error {
+func queueNext(ctx context.Context, q *store.Queries, job jobs.Job, kind string) error {
 	created, err := jobs.Enqueue(ctx, q, jobs.EnqueueInput{
 		TenantID:   job.TenantID,
 		DocumentID: job.DocumentID,
-		Kind:       jobs.KindAnalyze,
+		Kind:       kind,
 	})
 	if err != nil {
-		return fmt.Errorf("queue the analysis: %w", err)
+		return fmt.Errorf("queue the %s job: %w", kind, err)
 	}
 	if created {
 		return nil
@@ -184,10 +184,10 @@ func queueAnalysis(ctx context.Context, q *store.Queries, job jobs.Job) error {
 	_, err = q.RequeueJob(ctx, store.RequeueJobParams{
 		TenantID:   job.TenantID,
 		DocumentID: job.DocumentID,
-		Kind:       jobs.KindAnalyze,
+		Kind:       kind,
 	})
 	if err != nil {
-		return fmt.Errorf("queue the analysis again: %w", err)
+		return fmt.Errorf("queue the %s job again: %w", kind, err)
 	}
 
 	return nil

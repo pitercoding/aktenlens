@@ -319,10 +319,10 @@ func TestReprocess(t *testing.T) {
 		}
 	})
 
-	// There is nothing to repair here: the analysis is done, and a finished
+	// There is nothing to repair here: the pipeline is done, and a finished
 	// result must not be thrown away (it cost money).
 	t.Run("a document that is not stuck cannot be reprocessed", func(t *testing.T) {
-		for _, status := range []string{"analyzed", "ready"} {
+		for _, status := range []string{"ready"} {
 			t.Run(status, func(t *testing.T) {
 				w := newWorld(t)
 				doc, err := w.upload(pdf(status), status+".pdf")
@@ -626,4 +626,73 @@ func TestReprocessLeavesOtherTenantsAlone(t *testing.T) {
 	if job := jobOf(t, w.pool, theirs.ID); job.Status != "dead" || job.Attempts != 5 {
 		t.Fatalf("the other tenant's job must not change, got %+v", job)
 	}
+}
+
+// analyzedDocument has its text and its extraction, like a document whose
+// embeddings are still missing.
+func analyzedDocument(t *testing.T, w world, seed, status string) document.Document {
+	t.Helper()
+
+	doc, err := w.upload(pdf(seed), seed+".pdf")
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	withText(t, w, doc)
+	exec(t, w.pool, `INSERT INTO extractions (document_id, tenant_id, doc_type, parties, raw, model)
+		SELECT id, tenant_id, 'report', '[]', '{}', 'fake-model' FROM documents WHERE id = $1`, doc.ID)
+	exec(t, w.pool, `UPDATE documents SET status = $2 WHERE id = $1`, doc.ID, status)
+
+	return doc
+}
+
+func withEmbedJob(t *testing.T, w world, doc document.Document, status string) {
+	t.Helper()
+
+	exec(t, w.pool, `INSERT INTO jobs (tenant_id, document_id, kind, status, idempotency_key, attempts)
+		SELECT tenant_id, id, 'embed', $2, 'embed:' || id::text, 5 FROM documents WHERE id = $1`, doc.ID, status)
+}
+
+func TestReprocessEmbeddings(t *testing.T) {
+	// Documents analyzed before the search existed have no embed job.
+	t.Run("an analyzed document with no embed job gets one", func(t *testing.T) {
+		w := newWorld(t)
+		doc := analyzedDocument(t, w, "old", "analyzed")
+
+		got, err := w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID)
+		if err != nil || got.Status != "analyzed" {
+			t.Fatalf("reprocess: %+v, %v", got, err)
+		}
+
+		if job := jobOfKind(t, w.pool, doc.ID, "embed"); job.Count != 1 || job.Status != "queued" {
+			t.Fatalf("expected one queued embed job, got %+v", job)
+		}
+		if job := jobOfKind(t, w.pool, doc.ID, "analyze"); job.Count != 0 {
+			t.Fatalf("the analysis must not run again, got %+v", job)
+		}
+	})
+
+	t.Run("an analyzed document with a queued embed job is in progress", func(t *testing.T) {
+		w := newWorld(t)
+		doc := analyzedDocument(t, w, "waiting", "analyzed")
+		withEmbedJob(t, w, doc, "queued")
+
+		if _, err := w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID); !errors.Is(err, document.ErrInProgress) {
+			t.Fatalf("expected ErrInProgress, got %v", err)
+		}
+	})
+
+	t.Run("a failed document with an extraction restarts only the embeddings", func(t *testing.T) {
+		w := newWorld(t)
+		doc := analyzedDocument(t, w, "failed-embed", "failed")
+		withEmbedJob(t, w, doc, "dead")
+
+		got, err := w.reprocessAs(w.userID, tenant.RoleAdmin, doc.ID)
+		if err != nil || got.Status != "analyzed" {
+			t.Fatalf("reprocess: %+v, %v", got, err)
+		}
+
+		if job := jobOfKind(t, w.pool, doc.ID, "embed"); job.Count != 1 || job.Status != "queued" || job.Attempts != 0 {
+			t.Fatalf("expected one clean queued embed job, got %+v", job)
+		}
+	})
 }

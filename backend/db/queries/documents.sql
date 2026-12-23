@@ -136,3 +136,13 @@ SET status = 'ready'
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND id = sqlc.arg(id)
     AND status = 'analyzed';
+
+-- Reprocess a document whose EMBEDDINGS failed: its analysis is saved, so it
+-- goes back to "analyzed" and only the embeddings are made again. Only from
+-- "failed". Tenant-scoped.
+-- name: ResetFailedEmbedding :execrows
+UPDATE documents
+SET status = 'analyzed'
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND id = sqlc.arg(id)
+    AND status = 'failed';
