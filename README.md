@@ -2,16 +2,37 @@
 
 [![ci-backend](https://github.com/pitercoding/aktenlens/actions/workflows/ci-backend.yml/badge.svg)](https://github.com/pitercoding/aktenlens/actions/workflows/ci-backend.yml)
 
-Aktenlens is a multi-tenant AI document intelligence platform.
-It is in development: the account system and the document storage work and run in production. The AI features (text extraction, search, questions) come next.
+Aktenlens is a multi-tenant AI document intelligence platform: a company uploads its PDF documents, the system reads them and extracts the key facts, and its members filter them and ask questions that are answered with citations.
+
+The backend works and runs in production. There is no web front end yet; it is the next step.
 
 ## What works today
 
 - **Accounts and tenants.** Sign up creates a company (a tenant) and its owner. Sign in uses a server-side session in an `HttpOnly` cookie. Passwords are hashed with argon2id. Roles are `owner`, `admin` and `member`. Every query is filtered by tenant, rate limits protect sign up and sign in, and cross-site writes are blocked (CSRF).
-- **Documents (PDF).** Upload one PDF (up to 10 MiB, checked by content), read it, list the tenant's documents with cursor pagination and filters, get a short-lived download link, and delete. A member deletes their own uploads; an admin or the owner deletes any. The same file cannot be uploaded twice in one tenant. Uploads and deletes are written to an audit log (ids only).
-- **File storage.** A small `Storage` interface with three implementations that pass the same contract tests: in memory (tests), a local folder (development) and Cloudflare R2 (production).
-- **Operations.** Health endpoints, an HTTP server with timeouts and graceful shutdown, PostgreSQL with pgvector, goose migrations, and a small distroless Docker image that runs as a non-root user.
-- **Delivery.** Every pull request runs formatting, `go vet`, tests with the race detector, `golangci-lint` (with gosec) and `govulncheck`. Every merge that changes the backend is deployed (Render for the API, Neon for PostgreSQL).
+- **Documents (PDF).** Upload one PDF (up to 10 MiB, checked by content), list with cursor pagination and filters, get a short-lived download link, and delete. The same file cannot be uploaded twice in one tenant. Important actions are written to an audit log (ids only).
+- **Background processing.** A job queue in PostgreSQL (`FOR UPDATE SKIP LOCKED`) with retries, backoff, dead jobs and graceful shutdown. An admin can reprocess a stuck or failed document.
+- **AI extraction.** Document type, parties, amount, dates and notice period, returned in a strict JSON schema and validated again in Go. The list can be filtered by type and by expiry date.
+- **Questions with citations.** The text is cut into chunks and stored as vectors with pgvector. A question finds the closest chunks of the tenant, and the model answers from those only. The server builds the citations from its own rows. When the documents do not say, the answer is "not answered".
+- **Cost limits.** A daily limit per tenant for processing and another for questions, reserved before the AI is called.
+
+## How it works
+
+```text
+upload -> uploaded -> text_extracted -> analyzed -> ready
+          (pdftotext)  (extraction)      (chunks and embeddings)
+
+question -> embedding -> closest chunks of the tenant -> model -> answer + citations
+```
+
+A step that fails for good leaves the document as `failed`.
+
+Some decisions worth knowing:
+
+- **Go standard library** for HTTP, `pgx` + `sqlc` for typed SQL and `goose` for migrations. No web framework and no AI SDK.
+- **PostgreSQL does three jobs:** data, job queue and vector search.
+- **Exact vector search**, without an approximate index, so a tenant filter never hides a match.
+- **Documents and model answers are untrusted input.** Prompts delimit the text, answers are checked against a schema and are never executed, and text and questions stay out of the logs.
+- **AI behind interfaces**, with a fake implementation: tests and local development need no API key and cost nothing.
 
 ## API
 
@@ -25,12 +46,14 @@ The full contract is in [`api/openapi.yaml`](api/openapi.yaml) (OpenAPI 3.1). Er
 | `GET /api/v1/me` | The signed-in user, tenant and role |
 | `GET /api/v1/members` | Members of the tenant (admin or owner) |
 | `POST /api/v1/documents` | Upload a PDF (`multipart/form-data`, field `file`) |
-| `GET /api/v1/documents` | List documents (`limit`, `cursor`, `status`, `q`) |
-| `GET /api/v1/documents/{id}` | One document |
+| `GET /api/v1/documents` | List documents (`limit`, `cursor`, `status`, `q`, `type`, `expires_after`, `expires_before`) |
+| `GET /api/v1/documents/{id}` | One document and what was extracted from it |
 | `GET /api/v1/documents/{id}/download` | A 2-minute signed link to the file (R2 only) |
-| `DELETE /api/v1/documents/{id}` | Delete a document |
+| `POST /api/v1/documents/{id}/reprocess` | Run the broken step again (admin or owner) |
+| `DELETE /api/v1/documents/{id}` | Delete a document (members delete their own uploads) |
+| `POST /api/v1/ask` | Ask a question, get an answer with citations |
 
-The document endpoints exist only when `STORAGE_DRIVER` is set; otherwise they answer `404`.
+The document and question endpoints exist only when `STORAGE_DRIVER` is set; otherwise they answer `404`.
 
 ## Requirements
 
@@ -49,8 +72,7 @@ cp .env.example .env
 ### Option 1: everything in Docker
 
 ```bash
-# Start PostgreSQL and the API (press Ctrl+C to stop)
-make dev
+make dev       # PostgreSQL, API and worker (Ctrl+C to stop)
 ```
 
 In another terminal, create the database tables:
@@ -59,7 +81,7 @@ In another terminal, create the database tables:
 make migrate
 ```
 
-### Option 2: only PostgreSQL in Docker, the API on your machine
+### Option 2: only PostgreSQL in Docker
 
 Good for development, because Go recompiles without rebuilding an image.
 
@@ -69,24 +91,38 @@ make migrate   # create the database tables
 make run       # start the API
 ```
 
+To process documents, also run `make worker` in another terminal, or set `WORKER_EMBEDDED=true` in `.env`. Both need `pdftotext` (Poppler) installed.
+
 Do not use both options at the same time: they use the same port (8080).
 
-### Check that it works
+### Try it
 
-The API listens on <http://localhost:8080>:
+The default `LLM_PROVIDER=fake` needs no API key. Its extraction and answers are fixed sample values: it shows the flow, not the quality of the AI.
 
 ```bash
-curl http://localhost:8080/healthz
-curl http://localhost:8080/readyz
+API=http://localhost:8080
+
+# Create a company and sign in
+curl -X POST $API/api/v1/auth/register -H 'Content-Type: application/json' \
+  -d '{"tenant_name":"Acme GmbH","email":"alice@example.com","password":"a-long-password"}'
+curl -c cookies.txt -X POST $API/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.com","password":"a-long-password"}'
+
+# Upload a fictitious contract, then repeat the list until its status is "ready"
+curl -b cookies.txt -F "file=@testdata/contract.pdf" $API/api/v1/documents
+curl -b cookies.txt "$API/api/v1/documents?expires_before=2027-01-01"
+
+curl -b cookies.txt -X POST $API/api/v1/ask -H 'Content-Type: application/json' \
+  -d '{"question":"When does the contract end?"}'
 ```
 
-Both should answer `200` with `{"status":"ok"}`.
+To use OpenAI, set `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `OPENAI_MODEL` in `.env`. The text of the documents and the questions are then sent to OpenAI, so use fictitious documents, and set a monthly spend limit in the OpenAI dashboard.
 
 Run `make help` to see all commands.
 
 ## Settings
 
-The API reads these environment variables (`.env.example` has the local values). The `R2_*` values are secrets: keep them out of Git.
+The programs read these environment variables ([`.env.example`](.env.example) explains each one). The keys are secrets: keep them out of Git.
 
 | Variable | Meaning |
 | --- | --- |
@@ -98,8 +134,13 @@ The API reads these environment variables (`.env.example` has the local values).
 | `STORAGE_DRIVER` | Empty turns the document endpoints off. `local` keeps files in a folder. `r2` uses Cloudflare R2 |
 | `STORAGE_DIR` | The folder for `local` |
 | `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | The bucket for `r2` |
+| `WORKER_EMBEDDED`, `WORKER_CONCURRENCY`, `WORKER_POLL_INTERVAL`, `WORKER_PDF_MEMORY_MB` | Where the worker runs and how much it may use |
+| `LLM_PROVIDER` | `fake` (default) or `openai` |
+| `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_EMBEDDING_MODEL`, `OPENAI_BASE_URL` | The OpenAI account and models |
+| `LLM_TIMEOUT`, `LLM_MAX_INPUT_CHARS` | Limits of one AI call |
+| `LLM_DAILY_CALL_LIMIT`, `LLM_DAILY_ASK_LIMIT` | Calls and questions per tenant per day |
 
-A wrong or missing value stops the API at startup with a message that names the variable.
+A wrong or missing value stops the program at startup with a message that names the variable.
 
 ## Tests
 
@@ -108,20 +149,40 @@ make test        # all backend tests
 make test-race   # same, with the race detector (needs a 64-bit C compiler)
 ```
 
-The tests start throwaway containers: PostgreSQL with pgvector for the database tests and an S3-compatible server (Adobe S3Mock) for the R2 storage. Docker must be running.
+The tests start throwaway containers: PostgreSQL with pgvector for the database tests and an S3-compatible server (Adobe S3Mock) for the R2 storage. Docker must be running. They never call a real AI provider.
+
+## Delivery
+
+Every pull request runs formatting, `go vet`, tests with the race detector, `golangci-lint` (with gosec), `govulncheck` and an image scan with Trivy. A merge that changes the backend builds the image, applies the migrations to Neon (PostgreSQL) and deploys to Render, where the worker runs inside the API process. Files are stored in Cloudflare R2.
+
+## Known limitations
+
+- No web front end yet.
+- Only PDFs with text: there is no OCR for scans.
+- Members cannot be invited yet: each sign up creates its own company with one owner.
+- A citation is a whole chunk of text, not the exact sentence, and an answer can be wrong even with a real citation. Check it.
+- Questions have no conversation history.
 
 ## Project layout
 
 ```text
 api/           OpenAPI contract
-backend/       Go code (API, Dockerfile, database migrations and queries)
-  cmd/api/       program entry point and wiring
-  internal/      auth, document, member, storage, store (generated SQL code), tenant, platform
-compose.yaml   PostgreSQL and the API for local development
+backend/       Go code (Dockerfile, database migrations and queries)
+  cmd/           the API and the worker programs
+  internal/      auth, member, tenant, document, storage, jobs, worker,
+                 extract, analyze, ask, store (generated SQL code), platform
+testdata/      fictitious PDF files used by the tests
+compose.yaml   PostgreSQL, API and worker for local development
 Makefile       shortcuts for the common commands
 .github/       GitHub Actions workflows (CI and deploy)
 ```
 
 ## License
 
-MIT
+The source code is licensed under the [MIT LICENSE](LICENSE).
+
+## Author
+
+**Piter Gomes** — Computer Science Student & Full-Stack Developer
+
+[Email](mailto:piterg.bio@gmail.com) | [LinkedIn](https://www.linkedin.com/in/piter-gomes-4a39281a1/) | [GitHub](https://github.com/pitercoding) | [Portfolio](https://portfolio-pitergomes.vercel.app/)
