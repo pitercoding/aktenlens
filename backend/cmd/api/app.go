@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pitercoding/aktenlens/backend/internal/analyze"
+	"github.com/pitercoding/aktenlens/backend/internal/ask"
 	"github.com/pitercoding/aktenlens/backend/internal/auth"
 	"github.com/pitercoding/aktenlens/backend/internal/document"
 	"github.com/pitercoding/aktenlens/backend/internal/member"
@@ -42,11 +44,37 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 	if st != nil {
 		documents := document.NewService(pool, st)
 		document.NewHandler(authService, documents).RegisterRoutes(mux)
+
+		// Questions are about documents, so they exist only with them.
+		questions, err := newAskService(cfg.LLM, pool)
+		if err != nil {
+			return nil, err
+		}
+		ask.NewHandler(authService, questions).RegisterRoutes(mux)
 	}
 
 	// The protection wraps the whole mux, not each route: a route added later
 	// cannot forget it.
 	return protect(mux), nil
+}
+
+// newAskService builds the parts that answer questions. A setting that cannot
+// work is noticed now, at startup.
+func newAskService(llm analyze.Config, pool *pgxpool.Pool) (*ask.Service, error) {
+	embedder, err := analyze.OpenEmbedder(llm)
+	if err != nil {
+		return nil, err
+	}
+	answerer, err := analyze.OpenAnswerer(llm)
+	if err != nil {
+		return nil, err
+	}
+	budget, err := analyze.NewBudget(pool, llm.DailyCallLimit, analyze.WithAskLimit(llm.DailyAskLimit))
+	if err != nil {
+		return nil, err
+	}
+
+	return ask.NewService(pool, embedder, answerer, budget), nil
 }
 
 // serve runs the HTTP server and, when pool is not nil, the worker in the same

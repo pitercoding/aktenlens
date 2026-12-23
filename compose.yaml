@@ -42,6 +42,14 @@ services:
       # (the worker must read what the API saves). Production uses Cloudflare R2.
       STORAGE_DRIVER: local
       STORAGE_DIR: /data/uploads
+      # The AI that answers questions. Use the same settings as the worker: the
+      # search only compares vectors made by the same model.
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-}
+      LLM_DAILY_CALL_LIMIT: ${LLM_DAILY_CALL_LIMIT:-20}
+      LLM_DAILY_ASK_LIMIT: ${LLM_DAILY_ASK_LIMIT:-20}
     volumes:
       - aktenlens-uploads:/data/uploads
     ports:
