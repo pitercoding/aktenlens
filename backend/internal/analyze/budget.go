@@ -136,3 +136,25 @@ func utcDay(t time.Time) time.Time {
 
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
+
+// Enabled tells if the AI may be used at all (a daily limit of 0 turns it off).
+func (b *Budget) Enabled() bool { return b.limit > 0 }
+
+// RecordEmbedding counts the tokens of an embedding call, today. Embeddings have
+// no limit of calls of their own, so there is no reservation.
+func (b *Budget) RecordEmbedding(ctx context.Context, tenantID uuid.UUID, usage Usage) error {
+	if tenantID == uuid.Nil {
+		return errors.New("analyze: record the embedding: the tenant is empty")
+	}
+
+	err := b.q.AddEmbeddingTokens(ctx, store.AddEmbeddingTokensParams{
+		TenantID: tenantID,
+		Day:      utcDay(b.now()),
+		Tokens:   max(usage.InputTokens, 0),
+	})
+	if err != nil {
+		return fmt.Errorf("analyze: record the embedding tokens: %w", err)
+	}
+
+	return nil
+}
