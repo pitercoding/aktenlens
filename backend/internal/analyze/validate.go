@@ -34,30 +34,9 @@ func invalid(format string, args ...any) error {
 // The answer is never trusted because it was "produced by our own request": the
 // model can be fooled by the document it read.
 func Parse(raw []byte) (Result, error) {
-	if len(raw) > MaxRawBytes {
-		return Result{}, invalid("the answer is too big")
-	}
-
-	// Step 1: the keys. The answer must be one JSON object with exactly our keys.
-	var fields map[string]json.RawMessage
-	if err := decodeOne(raw, &fields, false); err != nil {
-		return Result{}, err
-	}
-	if fields == nil { // the JSON was "null"
-		return Result{}, invalid("the answer is not an object")
-	}
-	for _, name := range fieldNames {
-		if _, ok := fields[name]; !ok {
-			return Result{}, invalid("the field %q is missing", name)
-		}
-	}
-	if len(fields) != len(fieldNames) {
-		return Result{}, invalid("the answer has a field that was not asked for")
-	}
-
-	// Step 2: the types. DisallowUnknownFields is a second guard for step 1.
+	// Steps 1 and 2: the keys and the types.
 	var r Result
-	if err := decodeOne(raw, &r, true); err != nil {
+	if err := decodeExact(raw, fieldNames, &r); err != nil {
 		return Result{}, err
 	}
 
@@ -67,6 +46,33 @@ func Parse(raw []byte) (Result, error) {
 	}
 
 	return r, nil
+}
+
+// decodeExact decodes an answer that must be one JSON object with exactly the
+// keys in names.
+func decodeExact(raw []byte, names []string, into any) error {
+	if len(raw) > MaxRawBytes {
+		return invalid("the answer is too big")
+	}
+
+	var fields map[string]json.RawMessage
+	if err := decodeOne(raw, &fields, false); err != nil {
+		return err
+	}
+	if fields == nil { // the JSON was "null"
+		return invalid("the answer is not an object")
+	}
+	for _, name := range names {
+		if _, ok := fields[name]; !ok {
+			return invalid("the field %q is missing", name)
+		}
+	}
+	if len(fields) != len(names) {
+		return invalid("the answer has a field that was not asked for")
+	}
+
+	// DisallowUnknownFields is a second guard for the check above.
+	return decodeOne(raw, into, true)
 }
 
 // decodeOne decodes exactly one JSON value and nothing after it.
