@@ -31,6 +31,8 @@ const (
 	defaultDailyCallLimit = 20
 	maxDailyCallLimit     = 100000
 	maxModelChars         = 100
+	// Its vectors have store.EmbeddingDims numbers.
+	defaultEmbeddingModel = "text-embedding-3-small"
 )
 
 var modelName = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
@@ -46,6 +48,8 @@ type Config struct {
 	OpenAIKey string
 	Model     string
 	BaseURL   string
+	// EmbeddingModel makes the vectors of the search.
+	EmbeddingModel string
 
 	// Timeout is how long one call to the provider may take.
 	Timeout time.Duration
@@ -67,8 +71,8 @@ func (c Config) String() string {
 		key = "set"
 	}
 
-	return fmt.Sprintf("analyze.Config{Provider:%s Model:%s BaseURL:%s OpenAIKey:%s Timeout:%s MaxInputChars:%d DailyCallLimit:%d}",
-		c.Provider, c.Model, c.BaseURL, key, c.Timeout, c.MaxInputChars, c.DailyCallLimit)
+	return fmt.Sprintf("analyze.Config{Provider:%s Model:%s EmbeddingModel:%s BaseURL:%s OpenAIKey:%s Timeout:%s MaxInputChars:%d DailyCallLimit:%d}",
+		c.Provider, c.Model, c.EmbeddingModel, c.BaseURL, key, c.Timeout, c.MaxInputChars, c.DailyCallLimit)
 }
 
 // GoString makes %#v safe too (fmt does not use String for it).
@@ -118,6 +122,14 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	if len(cfg.Model) > maxModelChars || !modelName.MatchString(cfg.Model) {
 		return Config{}, fmt.Errorf("OPENAI_MODEL: must be a model name of at most %d characters (letters, digits and . _ : / -)", maxModelChars)
+	}
+
+	cfg.EmbeddingModel = strings.TrimSpace(getenv("OPENAI_EMBEDDING_MODEL"))
+	if cfg.EmbeddingModel == "" {
+		cfg.EmbeddingModel = defaultEmbeddingModel
+	}
+	if len(cfg.EmbeddingModel) > maxModelChars || !modelName.MatchString(cfg.EmbeddingModel) {
+		return Config{}, fmt.Errorf("OPENAI_EMBEDDING_MODEL: must be a model name of at most %d characters (letters, digits and . _ : / -)", maxModelChars)
 	}
 
 	if cfg.BaseURL, err = parseBaseURL(getenv("OPENAI_BASE_URL")); err != nil {

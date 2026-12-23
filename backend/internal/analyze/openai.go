@@ -1,12 +1,10 @@
 package analyze
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"unicode"
@@ -46,41 +44,25 @@ const (
 // answer that follows our schema (Structured Outputs). It uses net/http and no
 // SDK, so there is no new dependency and every byte of the request is visible.
 type OpenAI struct {
-	apiKey        string
+	api           apiClient
 	model         string
-	endpoint      string
 	maxInputChars int
-	client        *http.Client
 }
 
-// NewOpenAI builds the client. It checks only that nothing is missing: LoadConfig
-// is where the values are checked in detail.
+// NewOpenAI builds the client. It checks only that nothing is missing.
 func NewOpenAI(cfg Config) (*OpenAI, error) {
 	switch {
-	case cfg.OpenAIKey == "":
-		return nil, errors.New("analyze: the OpenAI key is empty")
 	case cfg.Model == "":
 		return nil, errors.New("analyze: the OpenAI model is empty")
-	case cfg.BaseURL == "":
-		return nil, errors.New("analyze: the OpenAI base URL is empty")
-	case cfg.Timeout <= 0:
-		return nil, errors.New("analyze: the timeout must be positive")
 	case cfg.MaxInputChars <= 0:
 		return nil, errors.New("analyze: the input limit must be positive")
 	}
+	api, err := newAPIClient(cfg)
+	if err != nil {
+		return nil, err
+	}
 
-	return &OpenAI{
-		apiKey:        cfg.OpenAIKey,
-		model:         cfg.Model,
-		endpoint:      strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions",
-		maxInputChars: cfg.MaxInputChars,
-		client: &http.Client{
-			Timeout: cfg.Timeout,
-			// Never follow a redirect: it could send the key and the document to
-			// another host. A redirect is treated like any other unexpected status.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-	}, nil
+	return &OpenAI{api: api, model: cfg.Model, maxInputChars: cfg.MaxInputChars}, nil
 }
 
 // The shapes of the request and of the answer. Only the fields we use.
@@ -128,7 +110,7 @@ type chatResponse struct {
 // ErrRejected, ErrConfig or ErrUnavailable. If ctx ended, the error wraps
 // ctx.Err() and none of those.
 func (o *OpenAI) Extract(ctx context.Context, text string) (Output, error) {
-	payload, err := json.Marshal(chatRequest{
+	body, err := o.api.post(ctx, "/chat/completions", chatRequest{
 		Model:    o.model,
 		Messages: toChat(BuildMessages(text, o.maxInputChars)),
 		ResponseFormat: responseFormat{
@@ -138,43 +120,9 @@ func (o *OpenAI) Extract(ctx context.Context, text string) (Output, error) {
 		MaxCompletionTokens: maxAnswerTokens,
 		// Ask the provider not to keep a copy of the document.
 		Store: false,
-	})
+	}, maxResponseBytes)
 	if err != nil {
-		return Output{}, fmt.Errorf("analyze: build the request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return Output{}, fmt.Errorf("analyze: build the request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+o.apiKey)
-
-	resp, err := o.client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return Output{}, fmt.Errorf("analyze: the call was stopped: %w", ctx.Err())
-		}
-		// The transport error names the address and the cause (refused, timeout).
-		// It never holds the key (a header) or the document (the body).
-		return Output{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return Output{}, statusError(resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		if ctx.Err() != nil {
-			return Output{}, fmt.Errorf("analyze: the call was stopped: %w", ctx.Err())
-		}
-
-		return Output{}, fmt.Errorf("%w: the answer could not be read", ErrUnavailable)
-	}
-	if len(body) > maxResponseBytes {
-		return Output{}, fmt.Errorf("%w: the answer is too big", ErrUnavailable)
+		return Output{}, err
 	}
 
 	return o.output(body)
