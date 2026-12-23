@@ -39,3 +39,34 @@ UPDATE llm_usage
 SET calls = GREATEST(calls - 1, 0)
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND day = sqlc.arg(day)::date;
+
+-- Like ReserveLLMCall, but for questions, which have their own counter and
+-- limit. Returns the rows changed: 1 = reserved, 0 = the limit was reached.
+-- name: ReserveAskCall :execrows
+INSERT INTO llm_usage (tenant_id, day, ask_calls)
+SELECT sqlc.arg(tenant_id),
+    sqlc.arg(day)::date,
+    1
+WHERE sqlc.arg(call_limit)::int > 0 ON CONFLICT (tenant_id, day) DO
+UPDATE
+SET ask_calls = llm_usage.ask_calls + 1
+WHERE llm_usage.ask_calls < sqlc.arg(call_limit)::int;
+
+-- Like ReleaseLLMCall, for a question that never reached the provider.
+-- name: ReleaseAskCall :execrows
+UPDATE llm_usage
+SET ask_calls = GREATEST(ask_calls - 1, 0)
+WHERE tenant_id = sqlc.arg(tenant_id)
+    AND day = sqlc.arg(day)::date;
+
+-- Embeddings are counted only in tokens. No call was reserved before, so the
+-- row of the day may not exist yet.
+-- name: AddEmbeddingTokens :exec
+INSERT INTO llm_usage (tenant_id, day, embedding_tokens)
+VALUES (
+        sqlc.arg(tenant_id),
+        sqlc.arg(day)::date,
+        sqlc.arg(tokens)::bigint
+    ) ON CONFLICT (tenant_id, day) DO
+UPDATE
+SET embedding_tokens = llm_usage.embedding_tokens + EXCLUDED.embedding_tokens;

@@ -12,6 +12,30 @@ import (
 	"github.com/google/uuid"
 )
 
+const addEmbeddingTokens = `-- name: AddEmbeddingTokens :exec
+INSERT INTO llm_usage (tenant_id, day, embedding_tokens)
+VALUES (
+        $1,
+        $2::date,
+        $3::bigint
+    ) ON CONFLICT (tenant_id, day) DO
+UPDATE
+SET embedding_tokens = llm_usage.embedding_tokens + EXCLUDED.embedding_tokens
+`
+
+type AddEmbeddingTokensParams struct {
+	TenantID uuid.UUID
+	Day      time.Time
+	Tokens   int64
+}
+
+// Embeddings are counted only in tokens. No call was reserved before, so the
+// row of the day may not exist yet.
+func (q *Queries) AddEmbeddingTokens(ctx context.Context, arg AddEmbeddingTokensParams) error {
+	_, err := q.db.Exec(ctx, addEmbeddingTokens, arg.TenantID, arg.Day, arg.Tokens)
+	return err
+}
+
 const addLLMTokens = `-- name: AddLLMTokens :execrows
 UPDATE llm_usage
 SET input_tokens = input_tokens + $1::bigint,
@@ -43,7 +67,7 @@ func (q *Queries) AddLLMTokens(ctx context.Context, arg AddLLMTokensParams) (int
 }
 
 const getLLMUsage = `-- name: GetLLMUsage :one
-SELECT tenant_id, day, calls, input_tokens, output_tokens
+SELECT tenant_id, day, calls, input_tokens, output_tokens, ask_calls, embedding_tokens
 FROM llm_usage
 WHERE tenant_id = $1
     AND day = $2::date
@@ -64,8 +88,31 @@ func (q *Queries) GetLLMUsage(ctx context.Context, arg GetLLMUsageParams) (LlmUs
 		&i.Calls,
 		&i.InputTokens,
 		&i.OutputTokens,
+		&i.AskCalls,
+		&i.EmbeddingTokens,
 	)
 	return i, err
+}
+
+const releaseAskCall = `-- name: ReleaseAskCall :execrows
+UPDATE llm_usage
+SET ask_calls = GREATEST(ask_calls - 1, 0)
+WHERE tenant_id = $1
+    AND day = $2::date
+`
+
+type ReleaseAskCallParams struct {
+	TenantID uuid.UUID
+	Day      time.Time
+}
+
+// Like ReleaseLLMCall, for a question that never reached the provider.
+func (q *Queries) ReleaseAskCall(ctx context.Context, arg ReleaseAskCallParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseAskCall, arg.TenantID, arg.Day)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const releaseLLMCall = `-- name: ReleaseLLMCall :execrows
@@ -85,6 +132,33 @@ type ReleaseLLMCallParams struct {
 // Never goes below zero. Tenant-scoped. Returns the rows changed.
 func (q *Queries) ReleaseLLMCall(ctx context.Context, arg ReleaseLLMCallParams) (int64, error) {
 	result, err := q.db.Exec(ctx, releaseLLMCall, arg.TenantID, arg.Day)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reserveAskCall = `-- name: ReserveAskCall :execrows
+INSERT INTO llm_usage (tenant_id, day, ask_calls)
+SELECT $1,
+    $2::date,
+    1
+WHERE $3::int > 0 ON CONFLICT (tenant_id, day) DO
+UPDATE
+SET ask_calls = llm_usage.ask_calls + 1
+WHERE llm_usage.ask_calls < $3::int
+`
+
+type ReserveAskCallParams struct {
+	TenantID  uuid.UUID
+	Day       time.Time
+	CallLimit int32
+}
+
+// Like ReserveLLMCall, but for questions, which have their own counter and
+// limit. Returns the rows changed: 1 = reserved, 0 = the limit was reached.
+func (q *Queries) ReserveAskCall(ctx context.Context, arg ReserveAskCallParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reserveAskCall, arg.TenantID, arg.Day, arg.CallLimit)
 	if err != nil {
 		return 0, err
 	}

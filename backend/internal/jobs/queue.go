@@ -20,9 +20,10 @@ import (
 const (
 	KindExtractText = "extract_text"
 	KindAnalyze     = "analyze"
+	KindEmbed       = "embed"
 )
 
-var validKinds = []string{KindExtractText, KindAnalyze}
+var validKinds = []string{KindExtractText, KindAnalyze, KindEmbed}
 
 // maxReasonLength is the size limit of jobs.last_error (migration 00005).
 const maxReasonLength = 500
