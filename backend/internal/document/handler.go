@@ -362,6 +362,8 @@ const (
 	cursorMessage = "is not valid"
 	statusMessage = "must be one of: uploaded, text_extracted, analyzed, ready, failed"
 	queryMessage  = "must be at most 100 characters"
+	typeMessage   = "must be one of: contract, invoice, employment, insurance, report, other"
+	dateMessage   = "must be a date like 2027-01-31"
 )
 
 // maxCursorLength stops absurdly long cursors before they are decoded. Our own
@@ -378,6 +380,7 @@ var listErrors = []struct {
 	{ErrInvalidLimit, "limit", limitMessage},
 	{ErrInvalidStatus, "status", statusMessage},
 	{ErrInvalidQuery, "q", queryMessage},
+	{ErrInvalidType, "type", typeMessage},
 }
 
 // handleList shows one page of the caller's documents, newest first. The query
@@ -420,8 +423,8 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 	platform.WriteJSON(w, http.StatusOK, toListResponse(page))
 }
 
-// parseListQuery reads limit and cursor. status and q are passed on as they
-// are: the service validates them.
+// parseListQuery reads limit, cursor and the dates. status, type and q are
+// passed on as they are: the service validates them.
 func parseListQuery(values url.Values) (ListInput, map[string]string) {
 	var input ListInput
 
@@ -445,7 +448,30 @@ func parseListQuery(values url.Values) (ListInput, map[string]string) {
 		}
 	}
 
+	dates := []struct {
+		name string
+		into **time.Time
+	}{
+		{"expires_after", &input.ExpiresAfter},
+		{"expires_before", &input.ExpiresBefore},
+	}
+	for _, d := range dates {
+		raw := values.Get(d.name)
+		if raw == "" {
+			continue
+		}
+		// DateOnly is strict: "2027-02-30" and "2027-1-5" are refused.
+		day, err := time.Parse(time.DateOnly, raw)
+		if err != nil {
+			problems[d.name] = dateMessage
+
+			continue
+		}
+		*d.into = &day
+	}
+
 	input.Status = values.Get("status")
+	input.DocType = values.Get("type")
 	input.Query = values.Get("q")
 
 	return input, problems

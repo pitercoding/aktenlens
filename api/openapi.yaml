@@ -395,8 +395,9 @@ paths:
       description: |
         Returns one page of the caller's tenant documents, newest first. Every
         member can call it. To get the next page, send `next_cursor` back as
-        `cursor`; the last page has `next_cursor: null`. Wrong parameters
-        answer `422` and name the parameter in `errors`.
+        `cursor`; the last page has `next_cursor: null`. Keep the same filters
+        on every page. Wrong parameters answer `422` and name the parameter in
+        `errors`. An empty value means "do not filter".
       security:
         - sessionCookie: []
       parameters:
@@ -425,6 +426,31 @@ paths:
           schema:
             type: string
             maxLength: 100
+        - name: type
+          in: query
+          description: |
+            Only documents of this kind, as found by the AI. A document that
+            was not analyzed yet never matches.
+          schema:
+            type: string
+            enum: [contract, invoice, employment, insurance, report, other]
+        - name: expires_after
+          in: query
+          description: |
+            Only documents whose end date is later than this day (the day itself
+            is not included). A document with no end date never matches.
+          schema:
+            type: string
+            format: date
+        - name: expires_before
+          in: query
+          description: |
+            Only documents whose end date is earlier than this day (the day
+            itself is not included). Together with `expires_after` it answers
+            "what ends in the next 60 days?".
+          schema:
+            type: string
+            format: date
       responses:
         "200":
           description: One page of documents.
@@ -438,7 +464,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "422":
-          description: A query parameter is wrong. `errors` names it (`limit`, `cursor`, `status` or `q`).
+          description: A query parameter is wrong. `errors` names it (`limit`, `cursor`, `status`, `q`, `type`, `expires_after` or `expires_before`).
           content:
             application/problem+json:
               schema:
