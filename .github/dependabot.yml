@@ -19,6 +19,9 @@ updates:
       # The plugins inside eslint-config-next do not support ESLint 10 yet.
       - dependency-name: "eslint"
         update-types: ["version-update:semver-major"]
+      # jsdom 30+ breaks file uploads in Vitest tests (a Vitest bug).
+      - dependency-name: "jsdom"
+        update-types: ["version-update:semver-major"]
 
   # Actions used in .github/workflows
   - package-ecosystem: "github-actions"
