@@ -17,3 +17,22 @@ FROM memberships m
 WHERE m.tenant_id = $1
 ORDER BY m.created_at,
     u.id;
+-- Locks the tenant row until the transaction ends, so two "add member"
+-- requests of one tenant run one after the other and the count stays true.
+-- NO KEY UPDATE does not block inserts that only point to the tenant.
+-- name: LockTenant :one
+SELECT id
+FROM tenants
+WHERE id = sqlc.arg(tenant_id) FOR NO KEY UPDATE;
+-- name: CountMembers :one
+SELECT count(*)
+FROM memberships
+WHERE tenant_id = sqlc.arg(tenant_id);
+-- name: AddMembership :one
+INSERT INTO memberships (user_id, tenant_id, role)
+VALUES (
+        sqlc.arg(user_id),
+        sqlc.arg(tenant_id),
+        sqlc.arg(role)
+    )
+RETURNING created_at;

@@ -7,9 +7,11 @@ package member
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,14 +32,31 @@ type memberLister interface {
 	ListMembersByTenant(ctx context.Context, tenantID uuid.UUID) ([]store.ListMembersByTenantRow, error)
 }
 
+// memberAdder is the use case behind POST. *auth.Service satisfies it.
+type memberAdder interface {
+	AddMember(ctx context.Context, actor auth.Account, in auth.AddMemberInput) (auth.Member, error)
+}
+
+// AddsPerHour is how many members one user may try to add in an hour. Each try
+// costs a password hash and can reveal that an e-mail has an account.
+const AddsPerHour = 20
+
 // Handler serves the member endpoints.
 type Handler struct {
 	authn   authenticator
 	members memberLister
+	adder   memberAdder
+	limiter *platform.Limiter
 }
 
-func NewHandler(authn authenticator, members memberLister) *Handler {
-	return &Handler{authn: authn, members: members}
+// NewHandler builds the handler.
+func NewHandler(authn authenticator, members memberLister, adder memberAdder) *Handler {
+	return &Handler{
+		authn:   authn,
+		members: members,
+		adder:   adder,
+		limiter: platform.NewLimiter(AddsPerHour, time.Hour),
+	}
 }
 
 // RegisterRoutes attaches the member routes to mux. Every route needs a
@@ -48,6 +67,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	}
 
 	mux.Handle("GET /api/v1/members", adminOnly(h.list))
+	mux.Handle("POST /api/v1/members", adminOnly(h.add))
 }
 
 type memberResponse struct {
@@ -105,6 +125,63 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 
 	platform.WriteJSON(w, http.StatusOK, listResponse{Members: members})
+}
+
+type addRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	Role     string `json:"role"`
+}
+
+// add creates a member in the caller's own tenant. As in list, the tenant
+// comes only from the session: a tenant_id in the body is rejected as an
+// unknown field.
+func (h *Handler) add(w http.ResponseWriter, r *http.Request) {
+	account, ok := auth.AccountFrom(r.Context())
+	if !ok {
+		// Cannot happen behind RequireAuth: fail closed.
+		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	if allowed, retryAfter := h.limiter.Allow(account.UserID.String()); !allowed {
+		// Whole seconds, rounded up, never 0.
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter/time.Second)+1))
+		platform.WriteProblem(w, http.StatusTooManyRequests, "too many attempts, try again later")
+
+		return
+	}
+
+	var req addRequest
+	if !platform.DecodeJSON(w, r, &req) {
+		return
+	}
+
+	added, err := h.adder.AddMember(r.Context(), account, auth.AddMemberInput(req))
+
+	var validationErr *auth.ValidationError
+
+	switch {
+	case errors.As(err, &validationErr):
+		platform.WriteValidationProblem(w, validationErr.Fields)
+
+	case errors.Is(err, auth.ErrRoleNotAllowed):
+		platform.WriteProblem(w, http.StatusForbidden, "you do not have permission to do this")
+
+	case errors.Is(err, auth.ErrEmailTaken):
+		platform.WriteProblem(w, http.StatusConflict, "an account with this e-mail already exists")
+
+	case errors.Is(err, auth.ErrMemberLimit):
+		platform.WriteProblem(w, http.StatusConflict,
+			fmt.Sprintf("a company can have at most %d members", auth.MaxMembers))
+
+	case err != nil:
+		writeInternalError(w, "add member", err)
+
+	default:
+		platform.WriteJSON(w, http.StatusCreated, memberResponse(added))
+	}
 }
 
 // writeInternalError logs the real error and tells the client nothing about it.
