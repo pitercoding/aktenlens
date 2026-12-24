@@ -19,6 +19,7 @@ import (
 
 	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/jobs"
+	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
 	"github.com/pitercoding/aktenlens/backend/internal/tenant"
@@ -306,10 +307,10 @@ func formatDate(t *time.Time) *string {
 // the default page size).
 type ListInput struct {
 	TenantID uuid.UUID
-	Limit    int     // 0 means DefaultPageSize
-	After    *Cursor // nil means the first page
-	Status   string  // "" means any status
-	Query    string  // part of the file name, "" means any name
+	Limit    int              // 0 means DefaultPageSize
+	After    *platform.Cursor // nil means the first page
+	Status   string           // "" means any status
+	Query    string           // part of the file name, "" means any name
 
 	// The filters below look at what the AI found, so a document that was not
 	// analyzed yet never matches them.
@@ -321,7 +322,7 @@ type ListInput struct {
 // Page is one page of documents, newest first. Next is nil on the last page.
 type Page struct {
 	Documents []Document
-	Next      *Cursor
+	Next      *platform.Cursor
 }
 
 // List returns one page of the tenant's documents, newest first.
@@ -379,7 +380,7 @@ func (s *Service) List(ctx context.Context, in ListInput) (Page, error) {
 	if len(rows) > limit {
 		rows = rows[:limit]
 		last := rows[len(rows)-1]
-		page.Next = &Cursor{CreatedAt: last.CreatedAt, ID: last.ID}
+		page.Next = &platform.Cursor{CreatedAt: last.CreatedAt, ID: last.ID}
 	}
 	for _, row := range rows {
 		page.Documents = append(page.Documents, fromRow(row))

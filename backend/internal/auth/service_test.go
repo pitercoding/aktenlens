@@ -70,7 +70,7 @@ func TestRegister(t *testing.T) {
 			t.Fatalf("stored hash does not verify: ok=%v err=%v", ok, err)
 		}
 
-		members, err := q.ListMembersByTenant(ctx, got.TenantID)
+		members, err := q.ListMembersByTenant(ctx, store.ListMembersByTenantParams{TenantID: got.TenantID, RowLimit: 100})
 		if err != nil {
 			t.Fatalf("list members: %v", err)
 		}

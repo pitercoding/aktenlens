@@ -264,14 +264,31 @@ paths:
       operationId: listMembers
       summary: List the members of my tenant
       description: |
-        Returns the people of the caller's own tenant. Only `admin` and
-        `owner` can call it. The tenant comes from the session; any tenant
-        value in the query string or headers is ignored.
+        Returns one page of the people of the caller's own tenant, oldest
+        member first. Only `admin` and `owner` can call it. The tenant comes
+        from the session; any tenant value in the query string or headers is
+        ignored. To get the next page, send `next_cursor` back as `cursor`;
+        the last page has `next_cursor: null`.
       security:
         - sessionCookie: []
+      parameters:
+        - name: limit
+          in: query
+          description: Page size.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+        - name: cursor
+          in: query
+          description: The `next_cursor` of the previous page. Treat it as opaque text.
+          schema:
+            type: string
+            maxLength: 512
       responses:
         "200":
-          description: The members of the caller's tenant.
+          description: One page of members.
           headers:
             Cache-Control:
               $ref: "#/components/headers/NoStore"
@@ -283,6 +300,12 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/InsufficientRole"
+        "422":
+          description: A query parameter is wrong. `errors` names it (`limit` or `cursor`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ValidationProblem"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -1070,12 +1093,15 @@ components:
 
     MemberList:
       type: object
-      required: [members]
+      required: [members, next_cursor]
       properties:
         members:
           type: array
           items:
             $ref: "#/components/schemas/Member"
+        next_cursor:
+          type: [string, "null"]
+          description: Send it as `cursor` to get the next page. `null` on the last page.
 
     Problem:
       type: object
