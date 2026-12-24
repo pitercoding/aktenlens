@@ -366,10 +366,6 @@ const (
 	dateMessage   = "must be a date like 2027-01-31"
 )
 
-// maxCursorLength stops absurdly long cursors before they are decoded. Our own
-// cursors are about 80 characters.
-const maxCursorLength = 512
-
 // listErrors maps the service's validation errors to the parameter and message
 // the client sees.
 var listErrors = []struct {
@@ -440,8 +436,8 @@ func parseListQuery(values url.Values) (ListInput, map[string]string) {
 	}
 
 	if raw := values.Get("cursor"); raw != "" {
-		cursor, err := ParseCursor(raw)
-		if err != nil || len(raw) > maxCursorLength {
+		cursor, err := platform.ParseCursor(raw)
+		if err != nil {
 			problems["cursor"] = cursorMessage
 		} else {
 			input.After = &cursor

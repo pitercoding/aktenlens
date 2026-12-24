@@ -1,4 +1,4 @@
-package document
+package platform
 
 import (
 	"bytes"
@@ -11,11 +11,15 @@ import (
 )
 
 // ErrInvalidCursor means the cursor sent by the client is not one we made.
-var ErrInvalidCursor = errors.New("document: invalid cursor")
+var ErrInvalidCursor = errors.New("platform: invalid cursor")
 
-// Cursor is a position in the list: the (created_at, id) of the last document
-// of a page. The next page starts right after it ("keyset" pagination: no
-// OFFSET, so the cost does not grow with the page number).
+// MaxCursorLength stops absurdly long cursors before they are decoded. Our own
+// cursors are around 100 characters.
+const MaxCursorLength = 512
+
+// Cursor is a position in a list: the (created_at, id) of the last item of a
+// page. The next page starts right after it ("keyset" pagination: no OFFSET,
+// so the cost does not grow with the page number).
 //
 // A cursor is not secret and not signed. A forged one can only move the start
 // of the list: the query still filters by the caller's tenant.
@@ -41,6 +45,10 @@ func (c Cursor) String() string {
 // ParseCursor decodes a cursor and checks it. Anything unexpected is
 // ErrInvalidCursor.
 func ParseCursor(value string) (Cursor, error) {
+	if len(value) > MaxCursorLength {
+		return Cursor{}, ErrInvalidCursor
+	}
+
 	raw, err := base64.RawURLEncoding.DecodeString(value)
 	if err != nil {
 		return Cursor{}, ErrInvalidCursor

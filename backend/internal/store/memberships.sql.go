@@ -76,9 +76,24 @@ SELECT u.id AS user_id,
 FROM memberships m
     JOIN users u ON u.id = m.user_id
 WHERE m.tenant_id = $1
+    AND (
+        $2::timestamptz IS NULL
+        OR (m.created_at, u.id) > (
+            $2::timestamptz,
+            $3::uuid
+        )
+    )
 ORDER BY m.created_at,
     u.id
+LIMIT $4
 `
+
+type ListMembersByTenantParams struct {
+	TenantID       uuid.UUID
+	AfterCreatedAt *time.Time
+	AfterID        *uuid.UUID
+	RowLimit       int32
+}
 
 type ListMembersByTenantRow struct {
 	UserID   uuid.UUID
@@ -87,10 +102,16 @@ type ListMembersByTenantRow struct {
 	JoinedAt time.Time
 }
 
-// Tenant-scoped: always filtered by tenant_id.
+// Tenant-scoped: always filtered by tenant_id. Oldest member first. The cursor
+// (after_created_at, after_id) is the last row of the previous page.
 // Columns are listed on purpose, so password_hash can never leak from here.
-func (q *Queries) ListMembersByTenant(ctx context.Context, tenantID uuid.UUID) ([]ListMembersByTenantRow, error) {
-	rows, err := q.db.Query(ctx, listMembersByTenant, tenantID)
+func (q *Queries) ListMembersByTenant(ctx context.Context, arg ListMembersByTenantParams) ([]ListMembersByTenantRow, error) {
+	rows, err := q.db.Query(ctx, listMembersByTenant,
+		arg.TenantID,
+		arg.AfterCreatedAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

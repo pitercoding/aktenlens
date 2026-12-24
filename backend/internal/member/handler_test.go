@@ -297,7 +297,7 @@ type failingMembers struct{}
 
 const secretDetail = "pq: password authentication failed for user app at 10.0.0.5"
 
-func (failingMembers) ListMembersByTenant(context.Context, uuid.UUID) ([]store.ListMembersByTenantRow, error) {
+func (failingMembers) ListMembersByTenant(context.Context, store.ListMembersByTenantParams) ([]store.ListMembersByTenantRow, error) {
 	return nil, errors.New(secretDetail)
 }
 
