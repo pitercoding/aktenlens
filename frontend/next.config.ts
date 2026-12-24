@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { securityHeaders } from "./src/lib/security-headers";
 
 // backendUrl is where /api/* goes. It is read when the app is built.
 function backendUrl(): string {
@@ -17,6 +18,15 @@ const nextConfig: NextConfig = {
   // keeps the SameSite=Lax session cookie working, with no CORS.
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${backendUrl()}/api/:path*` }];
+  },
+
+  // Does not tell visitors which framework answers.
+  poweredByHeader: false,
+
+  async headers() {
+    const isDev = process.env.NODE_ENV === "development";
+
+    return [{ source: "/:path*", headers: securityHeaders(isDev) }];
   },
 
   // Both stop "next dev" from writing AGENTS.md (notes for AI assistants).
