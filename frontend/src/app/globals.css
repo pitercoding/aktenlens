@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+/*
+ * The palette of the project, as Tailwind tokens: "--color-cream" gives the
+ * classes bg-cream, text-cream, border-cream and so on. Contrast was checked
+ * against WCAG AA (4.5:1 for normal text).
+ */
+@theme inline {
+  --color-cream: #f9f7f4; /* page background */
+  --color-linen: #f1ede6; /* panels and menu */
+  --color-graphite: #1e2022; /* text */
+  --color-terracotta: #c87a53; /* main button, always with graphite text */
+  --color-terracotta-dark: #a65d38; /* links, only on cream */
+  --color-moss: #486b5a; /* success */
+  --color-brick: #a23b32; /* errors and delete */
+  --font-sans: var(--font-geist-sans);
+}
+
+body {
+  background: var(--color-cream);
+  color: var(--color-graphite);
+}
+
+/* A visible ring for whoever navigates with the keyboard. */
+:focus-visible {
+  outline: 2px solid var(--color-graphite);
+  outline-offset: 2px;
+}
