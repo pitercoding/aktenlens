@@ -1,17 +1,17 @@
 name: ci-frontend
 
-# Only when the frontend (or this workflow) changes. This check is not required
-# by the branch ruleset, so a path filter cannot leave a PR waiting.
+# On push to main: only if the frontend or the API contract changes. On PRs:
+# always.
 on:
   push:
     branches: [main]
     paths:
       - "frontend/**"
+      - "api/openapi.yaml"
       - ".github/workflows/ci-frontend.yml"
+  # No paths filter here: a required check must run on every PR, otherwise PRs
+  # that don't touch frontend/ would wait forever.
   pull_request:
-    paths:
-      - "frontend/**"
-      - ".github/workflows/ci-frontend.yml"
 
 permissions:
   contents: read
@@ -34,6 +34,10 @@ jobs:
 
       # ci installs exactly what package-lock.json says.
       - run: npm ci
+
+      # The TypeScript types must match api/openapi.yaml.
+      - name: Check the API types
+        run: npm run gen:api:check
 
       - name: Lint
         run: npm run lint

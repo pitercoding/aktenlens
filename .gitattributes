@@ -9,3 +9,6 @@ Makefile text eol=lf
 
 # The sample PDFs have fixed byte offsets inside. Never touch their line endings.
 *.pdf  binary
+
+# Generated from the OpenAPI contract: the CI compares it byte by byte.
+frontend/src/lib/api/schema.d.ts text eol=lf
