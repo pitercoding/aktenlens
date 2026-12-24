@@ -286,6 +286,87 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+    post:
+      tags: [Tenant]
+      operationId: addMember
+      summary: Add a member to my tenant
+      description: |
+        Creates a new user with an initial password inside the caller's own
+        tenant. No e-mail is sent: give the password to the person yourself.
+
+        An `owner` can add an `admin` or a `member`; an `admin` can add only a
+        `member`; nobody adds a second `owner`. A tenant holds at most 50
+        members, and each user can try 20 times per hour.
+
+        A `409` reveals that an account with this e-mail exists, even in another
+        tenant. That is the same trade-off as `register`.
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddMemberRequest"
+      responses:
+        "201":
+          description: The member was added.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Member"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: |
+            The request was started by another website, or the caller's role
+            does not allow it.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Forbidden
+                status: 403
+                detail: you do not have permission to do this
+        "409":
+          description: The e-mail already has an account, or the tenant is full.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                emailTaken:
+                  summary: E-mail already used
+                  value:
+                    type: about:blank
+                    title: Conflict
+                    status: 409
+                    detail: an account with this e-mail already exists
+                tenantFull:
+                  summary: Member limit reached
+                  value:
+                    type: about:blank
+                    title: Conflict
+                    status: 409
+                    detail: a company can have at most 50 members
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/documents:
     post:
       tags: [Documents]
@@ -950,6 +1031,27 @@ components:
         role:
           $ref: "#/components/schemas/Role"
 
+    AddMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password, role]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          examples: [carol@example.com]
+        password:
+          type: string
+          format: password
+          minLength: 12
+          maxLength: 128
+          writeOnly: true
+          description: Initial password, counted in characters.
+        role:
+          type: string
+          enum: [admin, member]
+
     Member:
       type: object
       required: [user_id, email, role, joined_at]
@@ -1002,7 +1104,7 @@ components:
           properties:
             errors:
               type: object
-              description: Field name to a message. Fields are `tenant_name`, `email` and `password`.
+              description: Field name to a message, for example `email`, `password` or `role`.
               additionalProperties:
                 type: string
 

@@ -39,7 +39,7 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 	auth.NewHandler(authService, cfg.SecureCookies,
 		auth.WithTrustedProxyHops(cfg.TrustedProxyHops),
 	).RegisterRoutes(mux)
-	member.NewHandler(authService, store.New(pool)).RegisterRoutes(mux)
+	member.NewHandler(authService, store.New(pool), authService).RegisterRoutes(mux)
 
 	if st != nil {
 		documents := document.NewService(pool, st)

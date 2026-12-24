@@ -100,7 +100,7 @@ func newWorld(t *testing.T) world {
 	addMember(b.TenantID, "dave@example.com", tenant.RoleAdmin)
 
 	mux := http.NewServeMux()
-	member.NewHandler(svc, q).RegisterRoutes(mux)
+	member.NewHandler(svc, q, svc).RegisterRoutes(mux)
 
 	return world{
 		mux:     mux,
@@ -301,11 +301,17 @@ func (failingMembers) ListMembersByTenant(context.Context, uuid.UUID) ([]store.L
 	return nil, errors.New(secretDetail)
 }
 
-// adminAuthenticator accepts any token and says the caller is an admin.
-type adminAuthenticator struct{}
+// adminAuthenticator accepts any token and says the caller is an admin. With
+// fixed, it is always the same person, which the rate limit needs.
+type adminAuthenticator struct{ fixed bool }
 
-func (adminAuthenticator) Authenticate(context.Context, string) (auth.Account, error) {
-	return auth.Account{UserID: uuid.New(), TenantID: uuid.New(), Email: "x@example.com", Role: tenant.RoleAdmin}, nil
+func (a adminAuthenticator) Authenticate(context.Context, string) (auth.Account, error) {
+	userID := uuid.New()
+	if a.fixed {
+		userID = uuid.Nil
+	}
+
+	return auth.Account{UserID: userID, TenantID: uuid.New(), Email: "x@example.com", Role: tenant.RoleAdmin}, nil
 }
 
 func TestListMembersHidesInternalErrors(t *testing.T) {
@@ -313,7 +319,7 @@ func TestListMembersHidesInternalErrors(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
 	mux := http.NewServeMux()
-	member.NewHandler(adminAuthenticator{}, failingMembers{}).RegisterRoutes(mux)
+	member.NewHandler(adminAuthenticator{}, failingMembers{}, stubAdder{}).RegisterRoutes(mux)
 
 	rec := get(mux, "/api/v1/members", "any-token", nil)
 

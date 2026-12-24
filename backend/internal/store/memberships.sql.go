@@ -12,6 +12,42 @@ import (
 	"github.com/google/uuid"
 )
 
+const addMembership = `-- name: AddMembership :one
+INSERT INTO memberships (user_id, tenant_id, role)
+VALUES (
+        $1,
+        $2,
+        $3
+    )
+RETURNING created_at
+`
+
+type AddMembershipParams struct {
+	UserID   uuid.UUID
+	TenantID uuid.UUID
+	Role     string
+}
+
+func (q *Queries) AddMembership(ctx context.Context, arg AddMembershipParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, addMembership, arg.UserID, arg.TenantID, arg.Role)
+	var created_at time.Time
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
+const countMembers = `-- name: CountMembers :one
+SELECT count(*)
+FROM memberships
+WHERE tenant_id = $1
+`
+
+func (q *Queries) CountMembers(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMembers, tenantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createMembership = `-- name: CreateMembership :exec
 INSERT INTO memberships (user_id, tenant_id, role)
 VALUES (
@@ -76,4 +112,20 @@ func (q *Queries) ListMembersByTenant(ctx context.Context, tenantID uuid.UUID) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockTenant = `-- name: LockTenant :one
+SELECT id
+FROM tenants
+WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Locks the tenant row until the transaction ends, so two "add member"
+// requests of one tenant run one after the other and the count stays true.
+// NO KEY UPDATE does not block inserts that only point to the tenant.
+func (q *Queries) LockTenant(ctx context.Context, tenantID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockTenant, tenantID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }

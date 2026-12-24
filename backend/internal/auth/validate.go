@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/pitercoding/aktenlens/backend/internal/tenant"
 )
 
 // Limits for user input. Passwords are counted in characters (runes), not bytes.
@@ -42,8 +44,8 @@ func validateRegister(in RegisterInput) error {
 		fields["email"] = msg
 	}
 
-	if n := utf8.RuneCountInString(in.Password); n < minPasswordLength || n > maxPasswordLength {
-		fields["password"] = "must have between 12 and 128 characters"
+	if msg := checkPassword(in.Password); msg != "" {
+		fields["password"] = msg
 	}
 
 	if n := utf8.RuneCountInString(in.TenantName); n == 0 || n > maxTenantName {
@@ -55,6 +57,41 @@ func validateRegister(in RegisterInput) error {
 	}
 
 	return nil
+}
+
+// validateAddMember expects the e-mail to be already normalized. It returns
+// the role to give, or a *ValidationError that collects all problems.
+func validateAddMember(in AddMemberInput) (tenant.Role, error) {
+	fields := make(map[string]string)
+
+	if msg := checkEmail(in.Email); msg != "" {
+		fields["email"] = msg
+	}
+
+	if msg := checkPassword(in.Password); msg != "" {
+		fields["password"] = msg
+	}
+
+	role, ok := tenant.ParseRole(in.Role)
+	if !ok || role == tenant.RoleOwner {
+		fields["role"] = "must be admin or member"
+	}
+
+	if len(fields) > 0 {
+		return "", &ValidationError{Fields: fields}
+	}
+
+	return role, nil
+}
+
+// checkPassword returns an error message, or "" when the password is
+// acceptable.
+func checkPassword(password string) string {
+	if n := utf8.RuneCountInString(password); n < minPasswordLength || n > maxPasswordLength {
+		return "must have between 12 and 128 characters"
+	}
+
+	return ""
 }
 
 // checkEmail returns an error message, or "" when the e-mail is acceptable.
