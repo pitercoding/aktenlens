@@ -6,16 +6,10 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { WakingNotice } from "@/components/waking-notice";
 import { askQuestion } from "@/lib/api/ask";
+import { sentence } from "@/lib/format";
 import { Answer } from "./answer";
 
 const MAX_QUESTION = 500;
-
-// The API writes short lower-case messages: show them as a sentence.
-function sentence(message: string): string {
-  const text = message.charAt(0).toUpperCase() + message.slice(1);
-
-  return text.endsWith(".") ? text : `${text}.`;
-}
 
 export function AskView() {
   const [question, setQuestion] = useState("");
