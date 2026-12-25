@@ -7,12 +7,19 @@ import { deleteDocument } from "@/lib/api/documents";
 import { ApiError } from "@/lib/api/client";
 import type { Document } from "@/lib/api/types";
 
-export function DeleteDialog({ document, onClose }: { document: Document; onClose: () => void }) {
+type Props = {
+  document: Document;
+  onClose: () => void;
+  /** Called instead of onClose when the document is gone. */
+  onDeleted?: () => void;
+};
+
+export function DeleteDialog({ document, onClose, onDeleted = onClose }: Props) {
   const queryClient = useQueryClient();
 
   function done() {
     void queryClient.invalidateQueries({ queryKey: ["documents"] });
-    onClose();
+    onDeleted();
   }
 
   const remove = useMutation({

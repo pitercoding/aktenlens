@@ -11,6 +11,8 @@ import { useMe } from "@/hooks/use-me";
 import { listDocuments } from "@/lib/api/documents";
 import type { Document, DocumentList } from "@/lib/api/types";
 import { hasFilters, parseFilters, toSearchParams, type Filters } from "@/lib/documents/filters";
+import { canDelete } from "@/lib/documents/permissions";
+import { isProcessing, POLL_MS } from "@/lib/documents/processing";
 import { DeleteDialog } from "./delete-dialog";
 import { DocumentFilters } from "./document-filters";
 import { DocumentTable } from "./document-table";
@@ -18,11 +20,9 @@ import { UploadPanel } from "./upload-panel";
 
 /** pollInterval asks again every 3 s while a document is being processed. */
 export function pollInterval(pages: DocumentList[] | undefined): number | false {
-  const processing = pages?.some((page) =>
-    page.items.some((document) => document.status !== "ready" && document.status !== "failed"),
-  );
+  const processing = pages?.some((page) => page.items.some((document) => isProcessing(document.status)));
 
-  return processing ? 3000 : false;
+  return processing ? POLL_MS : false;
 }
 
 export function DocumentsView() {
@@ -32,10 +32,6 @@ export function DocumentsView() {
   const { data: account } = useMe();
   const [toDelete, setToDelete] = useState<Document | null>(null);
 
-  // A member deletes only what they uploaded. The API enforces this rule; here
-  // it only hides a button that would fail.
-  const canDelete = (document: Document) =>
-    account !== undefined && (account.role !== "member" || document.uploaded_by === account.user_id);
 
   const list = useInfiniteQuery({
     queryKey: ["documents", filters],
@@ -93,7 +89,7 @@ export function DocumentsView() {
       )}
 
       {documents.length > 0 && (
-        <DocumentTable documents={documents} canDelete={canDelete} onDelete={setToDelete} />
+        <DocumentTable documents={documents} canDelete={(document) => canDelete(account, document)} onDelete={setToDelete} />
       )}
       {toDelete && <DeleteDialog document={toDelete} onClose={() => setToDelete(null)} />}
 

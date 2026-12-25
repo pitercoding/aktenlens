@@ -1,6 +1,6 @@
 import { toSearchParams, type Filters } from "@/lib/documents/filters";
 import { apiFetch } from "./client";
-import type { Document, DocumentList } from "./types";
+import type { Document, DocumentDetail, DocumentList, DownloadLink } from "./types";
 
 export function listDocuments(filters: Filters, cursor: string | null, signal?: AbortSignal): Promise<DocumentList> {
   const params = toSearchParams(filters);
@@ -19,5 +19,20 @@ export function uploadDocument(file: File): Promise<Document> {
 }
 
 export function deleteDocument(id: string): Promise<void> {
-  return apiFetch(`/api/v1/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return apiFetch(documentPath(id), { method: "DELETE" });
+}
+
+const documentPath = (id: string) => `/api/v1/documents/${encodeURIComponent(id)}` as const;
+
+export function getDocument(id: string, signal?: AbortSignal): Promise<DocumentDetail> {
+  return apiFetch<DocumentDetail>(documentPath(id), { signal });
+}
+
+/** getDownloadLink answers a link that works for a couple of minutes. */
+export function getDownloadLink(id: string): Promise<DownloadLink> {
+  return apiFetch<DownloadLink>(`${documentPath(id)}/download`);
+}
+
+export function reprocessDocument(id: string): Promise<Document> {
+  return apiFetch<Document>(`${documentPath(id)}/reprocess`, { method: "POST" });
 }
