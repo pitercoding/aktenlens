@@ -13,6 +13,9 @@ import (
 // front of this API, so a bigger number is a typo.
 const maxTrustedProxyHops = 10
 
+// minProxySecretLength stops a secret that could be guessed.
+const minProxySecretLength = 32
+
 // config holds the settings that come from environment variables and that
 // change how the API behaves. (DATABASE_URL and PORT are read in main.)
 type config struct {
@@ -23,6 +26,10 @@ type config struct {
 	// TrustedProxyHops is how many reverse proxies of ours sit in front of the
 	// API. It decides how the client address is read (see platform.ClientIP).
 	TrustedProxyHops int
+
+	// ProxySecret is shared with the frontend proxy, so that its report of the
+	// visitor's address can be trusted. Empty turns that off.
+	ProxySecret string
 
 	// TrustedOrigins are other origins (for example a frontend on another
 	// domain) allowed to call state-changing endpoints (see platform.CSRFProtection).
@@ -52,6 +59,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 
 	if cfg.TrustedProxyHops, err = parseTrustedProxyHops(getenv("TRUSTED_PROXY_HOPS")); err != nil {
 		return config{}, fmt.Errorf("TRUSTED_PROXY_HOPS: %w", err)
+	}
+
+	// The value is never put in the error: it is a secret.
+	cfg.ProxySecret = strings.TrimSpace(getenv("PROXY_SECRET"))
+	if n := len(cfg.ProxySecret); n > 0 && n < minProxySecretLength {
+		return config{}, fmt.Errorf("PROXY_SECRET: must have at least %d characters", minProxySecretLength)
 	}
 
 	cfg.TrustedOrigins = parseList(getenv("TRUSTED_ORIGINS"))

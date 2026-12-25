@@ -34,6 +34,10 @@ func TestLoadConfig(t *testing.T) {
 		{"one proxy", map[string]string{"TRUSTED_PROXY_HOPS": "1"}, config{SecureCookies: true, TrustedProxyHops: 1}},
 		{"the largest allowed number of proxies", map[string]string{"TRUSTED_PROXY_HOPS": "10"}, config{SecureCookies: true, TrustedProxyHops: 10}},
 
+		{"the secret of the frontend proxy", map[string]string{"PROXY_SECRET": " 0123456789abcdef0123456789abcdef "}, config{
+			SecureCookies: true, ProxySecret: "0123456789abcdef0123456789abcdef",
+		}},
+
 		{"one trusted origin", map[string]string{"TRUSTED_ORIGINS": "https://app.example.com"}, config{
 			SecureCookies: true, TrustedOrigins: []string{"https://app.example.com"},
 		}},
@@ -79,6 +83,8 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"proxies: not a number", "TRUSTED_PROXY_HOPS", "abc"},
 		{"proxies: decimal", "TRUSTED_PROXY_HOPS", "1.5"},
 		{"proxies: too many", "TRUSTED_PROXY_HOPS", "11"},
+
+		{"proxy secret: too short to resist guessing", "PROXY_SECRET", "short"},
 
 		{"storage driver: typo", "STORAGE_DRIVER", "lokal"},
 	}

@@ -38,6 +38,7 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 	platform.RegisterRoutes(mux, pool, version)
 	auth.NewHandler(authService, cfg.SecureCookies,
 		auth.WithTrustedProxyHops(cfg.TrustedProxyHops),
+		auth.WithProxySecret(cfg.ProxySecret),
 	).RegisterRoutes(mux)
 	member.NewHandler(authService, store.New(pool), authService).RegisterRoutes(mux)
 

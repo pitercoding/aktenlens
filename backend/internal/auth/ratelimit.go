@@ -51,9 +51,21 @@ func WithTrustedProxyHops(hops int) HandlerOption {
 	return func(h *Handler) { h.trustedProxyHops = hops }
 }
 
-// allowIP applies a limiter to the caller's address.
+// WithProxySecret sets the secret our frontend proxy sends with the visitor's
+// address (see platform.ProxiedClientIP). Empty (the default) turns it off.
+func WithProxySecret(secret string) HandlerOption {
+	return func(h *Handler) { h.proxySecret = secret }
+}
+
+// allowIP applies a limiter to the caller's address: the one our frontend
+// proxy vouches for or, for direct calls, the one of the connection.
 func (h *Handler) allowIP(w http.ResponseWriter, r *http.Request, limiter *platform.Limiter) bool {
-	return h.allow(w, limiter, platform.ClientIP(r, h.trustedProxyHops))
+	ip, ok := platform.ProxiedClientIP(r, h.proxySecret)
+	if !ok {
+		ip = platform.ClientIP(r, h.trustedProxyHops)
+	}
+
+	return h.allow(w, limiter, ip)
 }
 
 // allowEmail applies a limiter to an e-mail address, written the way the
