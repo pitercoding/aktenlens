@@ -32,6 +32,7 @@ type Handler struct {
 	secureCookies    bool
 	limits           RateLimits
 	trustedProxyHops int
+	proxySecret      string
 }
 
 // NewHandler returns the auth handlers. secureCookies must be true in
