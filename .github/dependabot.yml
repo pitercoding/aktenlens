@@ -48,3 +48,15 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "build(deps)"
+
+  # Base image in frontend/Dockerfile (node)
+  - package-ecosystem: "docker"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "build(deps)"
+    ignore:
+      # The same Node version as CI and package.json (22).
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]

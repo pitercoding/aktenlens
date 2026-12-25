@@ -93,6 +93,22 @@ services:
       postgres:
         condition: service_healthy
 
+  frontend:
+    # Built from frontend/Dockerfile. The browser only talks to this service,
+    # which forwards /api/* to the API inside the Compose network.
+    build:
+      context: ./frontend
+      args:
+        # The API by its service name. Read when the image is built.
+        BACKEND_URL: http://api:8080
+    image: aktenlens-frontend:dev
+    container_name: aktenlens-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - api
+
 volumes:
   aktenlens-postgres-data:
   aktenlens-uploads:

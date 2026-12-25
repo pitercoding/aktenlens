@@ -8,6 +8,7 @@ on:
     paths:
       - "frontend/**"
       - "api/openapi.yaml"
+      - "deploy/smoke-frontend.sh"
       - ".github/workflows/ci-frontend.yml"
   # No paths filter here: a required check must run on every PR, otherwise PRs
   # that don't touch frontend/ would wait forever.
@@ -50,3 +51,11 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      # The image of compose.yaml: built and started, so it cannot rot.
+      - name: Build the Docker image
+        run: docker build -t aktenlens-frontend:ci .
+
+      - name: Smoke test the image
+        working-directory: .
+        run: bash deploy/smoke-frontend.sh aktenlens-frontend:ci

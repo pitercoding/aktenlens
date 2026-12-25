@@ -14,6 +14,9 @@ function backendUrl(): string {
 }
 
 const nextConfig: NextConfig = {
+  // Only the Docker image asks for the self-contained server.
+  output: process.env.NEXT_OUTPUT === "standalone" ? "standalone" : undefined,
+
   // The browser only talks to this site; Next.js forwards the API calls. That
   // keeps the SameSite=Lax session cookie working, with no CORS.
   async rewrites() {
