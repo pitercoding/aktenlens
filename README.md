@@ -4,10 +4,21 @@
 
 Aktenlens is a multi-tenant AI document intelligence platform: a company uploads its PDF documents, the system reads them and extracts the key facts, and its members filter them and ask questions that are answered with citations.
 
-The backend works and runs in production. There is no web front end yet; it is the next step.
+## Try it live
+
+**https://aktenlens.vercel.app**
+
+1. **Create your own account.** It creates your company; no e-mail confirmation is needed. Use a password you do not use anywhere else.
+2. **Upload the sample documents:** [service agreement](frontend/public/samples/service-agreement.pdf), [invoice](frontend/public/samples/invoice.pdf) and [insurance policy](frontend/public/samples/insurance-policy.pdf). They are also on the sign-in page.
+3. **Wait for "Ready"**, then open a document to see what the AI extracted.
+4. **Ask** a question, for example "When does the service agreement end, and what is the notice period?", and check the sources.
+5. **Members:** add a second person and sign in as them, to see the roles.
+
+Good to know: the free server sleeps when idle, so the first request can take about a minute. Each company can process 5 documents and ask 5 questions per day. Upload only fictitious documents: their text is sent to OpenAI.
 
 ## What works today
 
+- **Web front end.** Sign up and sign in, upload by button or drag and drop, filtered document list with live status, extracted data, download, questions with sources and member management. It works on phones.
 - **Accounts and tenants.** Sign up creates a company (a tenant) and its owner. Sign in uses a server-side session in an `HttpOnly` cookie. Passwords are hashed with argon2id. Roles are `owner`, `admin` and `member`. Every query is filtered by tenant, rate limits protect sign up and sign in, and cross-site writes are blocked (CSRF).
 - **Documents (PDF).** Upload one PDF (up to 10 MiB, checked by content), list with cursor pagination and filters, get a short-lived download link, and delete. The same file cannot be uploaded twice in one tenant. Important actions are written to an audit log (ids only).
 - **Background processing.** A job queue in PostgreSQL (`FOR UPDATE SKIP LOCKED`) with retries, backoff, dead jobs and graceful shutdown. An admin can reprocess a stuck or failed document.
@@ -28,6 +39,7 @@ A step that fails for good leaves the document as `failed`.
 
 Some decisions worth knowing:
 
+- **One origin for the browser.** Next.js forwards `/api/*` to the Go API, so the session cookie stays `SameSite=Lax` and no CORS is needed.
 - **Go standard library** for HTTP, `pgx` + `sqlc` for typed SQL and `goose` for migrations. No web framework and no AI SDK.
 - **PostgreSQL does three jobs:** data, job queue and vector search.
 - **Exact vector search**, without an approximate index, so a tenant filter never hides a match.
@@ -44,7 +56,8 @@ The full contract is in [`api/openapi.yaml`](api/openapi.yaml) (OpenAPI 3.1). Er
 | `POST /api/v1/auth/register` | Create a tenant and its owner |
 | `POST /api/v1/auth/login`, `POST /api/v1/auth/logout` | Start and end a session |
 | `GET /api/v1/me` | The signed-in user, tenant and role |
-| `GET /api/v1/members` | Members of the tenant (admin or owner) |
+| `GET /api/v1/members` | Members of the tenant, 10 per page (admin or owner) |
+| `POST /api/v1/members` | Add a member with an initial password (admin or owner) |
 | `POST /api/v1/documents` | Upload a PDF (`multipart/form-data`, field `file`) |
 | `GET /api/v1/documents` | List documents (`limit`, `cursor`, `status`, `q`, `type`, `expires_after`, `expires_before`) |
 | `GET /api/v1/documents/{id}` | One document and what was extracted from it |
@@ -59,6 +72,7 @@ The document and question endpoints exist only when `STORAGE_DRIVER` is set; oth
 
 - Go 1.26 or newer (needed for the tests and for `make migrate`)
 - Docker (also used by the tests, which start real PostgreSQL and S3 servers)
+- Node.js 22 (for the front end)
 - `make` and a bash shell (on Windows, use Git Bash)
 
 ## Run it locally
@@ -95,7 +109,18 @@ To process documents, also run `make worker` in another terminal, or set `WORKER
 
 Do not use both options at the same time: they use the same port (8080).
 
-### Try it
+### Front end
+
+With the API running, in another terminal:
+
+```bash
+make web-install   # once
+make web           # http://localhost:3000
+```
+
+The local storage cannot make download links, so "Download" only works with R2.
+
+### Try the API
 
 The default `LLM_PROVIDER=fake` needs no API key. Its extraction and answers are fixed sample values: it shows the flow, not the quality of the AI.
 
@@ -145,7 +170,7 @@ A wrong or missing value stops the program at startup with a message that names 
 ## Tests
 
 ```bash
-make test        # all backend tests
+make test        # backend and front end tests
 make test-race   # same, with the race detector (needs a 64-bit C compiler)
 ```
 
@@ -153,13 +178,13 @@ The tests start throwaway containers: PostgreSQL with pgvector for the database 
 
 ## Delivery
 
-Every pull request runs formatting, `go vet`, tests with the race detector, `golangci-lint` (with gosec), `govulncheck` and an image scan with Trivy. A merge that changes the backend builds the image, applies the migrations to Neon (PostgreSQL) and deploys to Render, where the worker runs inside the API process. Files are stored in Cloudflare R2.
+Every pull request runs formatting, `go vet`, tests with the race detector, `golangci-lint` (with gosec), `govulncheck` and an image scan with Trivy, plus lint, type check, tests and build of the front end. Vercel deploys the front end. A merge that changes the backend builds the image, applies the migrations to Neon (PostgreSQL) and deploys to Render, where the worker runs inside the API process. Files are stored in Cloudflare R2.
 
 ## Known limitations
 
-- No web front end yet.
+- The web interface is in English only, with no dark mode.
 - Only PDFs with text: there is no OCR for scans.
-- Members cannot be invited yet: each sign up creates its own company with one owner.
+- No e-mail: a member gets an initial password from whoever adds them. Passwords cannot be changed or reset, and members cannot be removed yet.
 - A citation is a whole chunk of text, not the exact sentence, and an answer can be wrong even with a real citation. Check it.
 - Questions have no conversation history.
 
@@ -171,6 +196,8 @@ backend/       Go code (Dockerfile, database migrations and queries)
   cmd/           the API and the worker programs
   internal/      auth, member, tenant, document, storage, jobs, worker,
                  extract, analyze, ask, store (generated SQL code), platform
+frontend/      Next.js app (TypeScript, Tailwind CSS, TanStack Query)
+  public/samples/  fictitious PDF files for visitors
 testdata/      fictitious PDF files used by the tests
 compose.yaml   PostgreSQL, API and worker for local development
 Makefile       shortcuts for the common commands

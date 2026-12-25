@@ -3,6 +3,7 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { SampleFiles } from "@/components/sample-files";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -82,7 +83,10 @@ export function DocumentsView() {
           ) : (
             <>
               <p>You have no documents yet.</p>
-              <p className="text-sm">Upload a PDF to start. Use only fictitious documents.</p>
+              <p className="text-sm">Upload a PDF to start. Use only fictitious documents, such as these:</p>
+              <div className="text-sm">
+                <SampleFiles />
+              </div>
             </>
           )}
         </div>
