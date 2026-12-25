@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none" stroke-linecap="round">
+  <!-- The cream tile keeps the graphite visible on dark browser tabs. -->
+  <rect width="40" height="40" rx="9" fill="#F9F7F4"/>
+  <g transform="translate(4 4)">
+    <circle cx="13.5" cy="13.5" r="11" stroke="#1E2022" stroke-width="3"/>
+    <path d="M8.5 9.5h10M8.5 17.5h6" stroke="#1E2022" stroke-width="2.5"/>
+    <path d="M8.5 13.5h10" stroke="#C87A53" stroke-width="3"/>
+    <path d="M22 22l7 7" stroke="#C87A53" stroke-width="4.5"/>
+  </g>
+</svg>

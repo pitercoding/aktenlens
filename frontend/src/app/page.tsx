@@ -1,10 +1,14 @@
 import Link from "next/link";
+import { LogoMark } from "@/components/logo";
 
 export default function Home() {
   return (
     <main className="flex flex-1 items-center justify-center p-6">
       <div className="w-full max-w-xl rounded-2xl bg-linen p-8 sm:p-12">
-        <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Aktenlens</h1>
+        <div className="flex items-center gap-3">
+          <LogoMark size={44} />
+          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Aktenlens</h1>
+        </div>
         <p className="mt-4 text-lg leading-8">
           Upload contracts and invoices, see their key data and ask questions about them.
         </p>
