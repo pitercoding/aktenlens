@@ -1,0 +1,8 @@
+# Keep the build context small, and never bake local settings into the image.
+node_modules/
+.next/
+.env*
+Dockerfile
+.dockerignore
+*.tsbuildinfo
+next-env.d.ts

@@ -18,7 +18,7 @@ FRONTEND_DIR := frontend
 BUILD_DIR := bin
 MAIN_PATH := ./cmd/api
 
-.PHONY: all build run worker web web-install dev test test-race fmt vet lint clean help db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
+.PHONY: all build run worker web web-install dev backend test test-race fmt vet lint clean help db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
 
 # Default target when running only 'make'
 all: help
@@ -42,7 +42,7 @@ web: ## Run the frontend on http://localhost:3000 (needs npm)
 web-install: ## Install the frontend packages
 	cd $(FRONTEND_DIR) && npm ci
 
-dev: ## Start the backend in Docker (PostgreSQL + API + worker)
+dev: ## Start everything in Docker (PostgreSQL, API, worker and frontend)
 	@echo "==> Starting the full stack in Docker..."
 	docker compose up --build
 
@@ -78,6 +78,10 @@ clean: ## Remove build artifacts
 help: ## Show the available commands
 	@echo "Available commands for $(APP_NAME):"
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk 'BEGIN {FS = ":.*## "} {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+
+backend: ## Start PostgreSQL, API and worker, without the frontend (use with "make web")
+	@echo "==> Starting the backend in Docker..."
+	docker compose up --build api worker
 
 db: ## Start PostgreSQL in Docker
 	@echo "==> Starting PostgreSQL..."

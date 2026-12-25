@@ -86,8 +86,10 @@ cp .env.example .env
 ### Option 1: everything in Docker
 
 ```bash
-make dev       # PostgreSQL, API and worker (Ctrl+C to stop)
+make dev       # PostgreSQL, API, worker and front end (Ctrl+C to stop)
 ```
+
+The app is then at http://localhost:3000.
 
 In another terminal, create the database tables:
 
@@ -109,9 +111,9 @@ To process documents, also run `make worker` in another terminal, or set `WORKER
 
 Do not use both options at the same time: they use the same port (8080).
 
-### Front end
+### Front end with hot reload
 
-With the API running, in another terminal:
+To change the front end, start only the backend with `make backend` (instead of `make dev`, which uses port 3000 too) and, in another terminal:
 
 ```bash
 make web-install   # once
@@ -199,7 +201,8 @@ backend/       Go code (Dockerfile, database migrations and queries)
 frontend/      Next.js app (TypeScript, Tailwind CSS, TanStack Query)
   public/samples/  fictitious PDF files for visitors
 testdata/      fictitious PDF files used by the tests
-compose.yaml   PostgreSQL, API and worker for local development
+compose.yaml   PostgreSQL, API, worker and front end for local development
+deploy/        smoke test of the front end image
 Makefile       shortcuts for the common commands
 .github/       GitHub Actions workflows (CI and deploy)
 ```
