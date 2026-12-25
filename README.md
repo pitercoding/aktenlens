@@ -178,6 +178,14 @@ make test-race   # same, with the race detector (needs a 64-bit C compiler)
 
 The tests start throwaway containers: PostgreSQL with pgvector for the database tests and an S3-compatible server (Adobe S3Mock) for the R2 storage. Docker must be running. They never call a real AI provider.
 
+End-to-end tests drive Google Chrome against the whole application, with the fake AI:
+
+```bash
+make dev        # terminal 1
+make migrate    # terminal 2, then:
+make e2e
+```
+
 ## Delivery
 
 Every pull request runs formatting, `go vet`, tests with the race detector, `golangci-lint` (with gosec), `govulncheck` and an image scan with Trivy, plus lint, type check, tests and build of the front end. Vercel deploys the front end. A merge that changes the backend builds the image, applies the migrations to Neon (PostgreSQL) and deploys to Render, where the worker runs inside the API process. Files are stored in Cloudflare R2.

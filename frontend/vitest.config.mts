@@ -11,6 +11,8 @@ export default defineConfig({
   test: {
     // A fake browser (DOM) inside Node.
     environment: "jsdom",
+    // The files in e2e/ belong to Playwright.
+    include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["./vitest.setup.ts"],
   },
 });

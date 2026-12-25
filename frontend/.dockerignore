@@ -1,5 +1,9 @@
 # Keep the build context small, and never bake local settings into the image.
 node_modules/
+e2e/
+playwright-report/
+test-results/
+playwright.config.ts
 .next/
 .env*
 Dockerfile

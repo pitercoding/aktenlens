@@ -111,3 +111,7 @@ desktop.ini
 # ---------------------------------------------------------------
 .claude/settings.local.json
 .claude/projects/
+
+# Playwright output
+frontend/playwright-report/
+frontend/test-results/
