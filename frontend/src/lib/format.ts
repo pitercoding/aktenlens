@@ -28,3 +28,10 @@ export function formatDay(day: string): string {
 export function formatAmount(cents: number, currency: string): string {
   return new Intl.NumberFormat("en-IE", { style: "currency", currency }).format(cents / 100);
 }
+
+/** sentence writes the short lower-case messages of the API as a sentence. */
+export function sentence(message: string): string {
+  const text = message.charAt(0).toUpperCase() + message.slice(1);
+
+  return text.endsWith(".") ? text : `${text}.`;
+}
