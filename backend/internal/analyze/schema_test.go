@@ -11,8 +11,9 @@ import (
 )
 
 type schemaProperty struct {
-	Type any      `json:"type"`
-	Enum []string `json:"enum"`
+	Type        any      `json:"type"`
+	Enum        []string `json:"enum"`
+	Description string   `json:"description"`
 }
 
 type schemaDoc struct {
