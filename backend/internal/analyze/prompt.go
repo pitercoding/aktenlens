@@ -26,6 +26,7 @@ Rules:
 - Use only facts the document states. If a fact is not stated, use null (or an empty list for the parties). Never guess and never invent.
 - The amount is the main total of the document, in cents, with its currency.
 - Dates are YYYY-MM-DD.
+- start_date and end_date are the term of a contract, a policy or a period. A payment due date, an invoice date or a signature date is not one of them: use null when the document has no term.
 - If the kind of document is unclear, use "other".`
 
 // documentTag finds the document tags inside a text, in any letter case and with
