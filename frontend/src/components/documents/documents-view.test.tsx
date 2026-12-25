@@ -64,6 +64,7 @@ describe("DocumentsView", () => {
     expect(row).toHaveTextContent("Ready");
     expect(row).toHaveTextContent("82 KB");
     expect(row).toHaveTextContent("1 Dec 2026");
+    expect(screen.getByRole("link", { name: "contract.pdf" })).toHaveAttribute("href", "/documents/1");
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
 

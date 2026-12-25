@@ -1,4 +1,5 @@
 import { FileText, Trash2 } from "lucide-react";
+import Link from "next/link";
 import type { Document } from "@/lib/api/types";
 import { formatDate, formatSize } from "@/lib/format";
 import { StatusBadge } from "./status-badge";
@@ -37,7 +38,9 @@ export function DocumentTable({ documents, canDelete, onDelete }: Props) {
             <td role="cell" className="px-3 py-3 max-md:w-full max-md:p-0 max-md:pb-2">
               <span className="flex items-center gap-2 font-medium">
                 <FileText aria-hidden="true" className="size-4 shrink-0" />
-                <span className="min-w-0 break-all">{document.filename}</span>
+                <Link href={`/documents/${document.id}`} className="min-w-0 break-all hover:underline">
+                  {document.filename}
+                </Link>
               </span>
             </td>
             <td role="cell" className="px-3 py-3 max-md:p-0">

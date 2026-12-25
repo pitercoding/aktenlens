@@ -11,3 +11,20 @@ const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "sh
 export function formatDate(timestamp: string): string {
   return dateFormat.format(new Date(timestamp));
 }
+
+// A day ("2027-12-31") has no time zone. Reading it as UTC and writing it as
+// UTC keeps it the same day everywhere.
+const dayFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+export function formatDay(day: string): string {
+  return dayFormat.format(new Date(`${day}T00:00:00Z`));
+}
+
+export function formatAmount(cents: number, currency: string): string {
+  return new Intl.NumberFormat("en-IE", { style: "currency", currency }).format(cents / 100);
+}
