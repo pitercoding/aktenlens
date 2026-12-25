@@ -1,11 +1,17 @@
-import { FileText } from "lucide-react";
+import { FileText, Trash2 } from "lucide-react";
 import type { Document } from "@/lib/api/types";
 import { formatDate, formatSize } from "@/lib/format";
 import { StatusBadge } from "./status-badge";
 
 // One table for both screens: on a phone each row is drawn as a card. The
 // explicit roles keep it a table for screen readers despite the CSS.
-export function DocumentTable({ documents }: { documents: Document[] }) {
+type Props = {
+  documents: Document[];
+  canDelete: (document: Document) => boolean;
+  onDelete: (document: Document) => void;
+};
+
+export function DocumentTable({ documents, canDelete, onDelete }: Props) {
   return (
     <table role="table" className="w-full text-left text-sm max-md:block">
       <thead role="rowgroup" className="border-b border-graphite/20 max-md:sr-only">
@@ -15,6 +21,9 @@ export function DocumentTable({ documents }: { documents: Document[] }) {
               {title}
             </th>
           ))}
+          <th role="columnheader" scope="col" className="px-3 py-2">
+            <span className="sr-only">Actions</span>
+          </th>
         </tr>
       </thead>
       <tbody role="rowgroup" className="max-md:flex max-md:flex-col max-md:gap-3">
@@ -39,6 +48,18 @@ export function DocumentTable({ documents }: { documents: Document[] }) {
             </td>
             <td role="cell" className="px-3 py-3 whitespace-nowrap max-md:p-0">
               {formatDate(document.created_at)}
+            </td>
+            <td role="cell" className="px-3 py-1 text-right max-md:ml-auto max-md:p-0">
+              {canDelete(document) && (
+                <button
+                  type="button"
+                  onClick={() => onDelete(document)}
+                  aria-label={`Delete ${document.filename}`}
+                  className="rounded-lg p-2 text-brick hover:bg-linen"
+                >
+                  <Trash2 aria-hidden="true" className="size-4" />
+                </button>
+              )}
             </td>
           </tr>
         ))}

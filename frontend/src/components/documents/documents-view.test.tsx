@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Document, DocumentStatus } from "@/lib/api/types";
@@ -25,6 +25,14 @@ function doc(id: string, filename: string, status: DocumentStatus = "ready"): Do
   };
 }
 
+function signedInAs(role: "owner" | "member") {
+  server.use(
+    http.get("*/api/v1/me", () =>
+      HttpResponse.json({ user_id: "u1", tenant_id: "t1", email: "alice@example.com", role }),
+    ),
+  );
+}
+
 // listReturns answers the list and records the query string of each call.
 function listReturns(answer: (params: URLSearchParams) => { items: Document[]; next_cursor: string | null }) {
   const calls: string[] = [];
@@ -44,6 +52,7 @@ describe("DocumentsView", () => {
   beforeEach(() => {
     router.replace.mockReset();
     address = "";
+    signedInAs("owner");
   });
 
   it("lists name, status, size and date", async () => {
@@ -106,6 +115,56 @@ describe("DocumentsView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     expect(await screen.findByText("contract.pdf")).toBeInTheDocument();
+  });
+
+  it("lets a member delete only their own documents", async () => {
+    signedInAs("member");
+    listReturns(() => ({
+      items: [doc("1", "mine.pdf"), { ...doc("2", "theirs.pdf"), uploaded_by: "u2" }],
+      next_cursor: null,
+    }));
+    renderWithQuery(<DocumentsView />);
+
+    expect(await screen.findByRole("button", { name: "Delete mine.pdf" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete theirs.pdf" })).not.toBeInTheDocument();
+  });
+
+  it("deletes only after a confirmation", async () => {
+    let items = [doc("1", "contract.pdf")];
+    const deleted: string[] = [];
+    listReturns(() => ({ items, next_cursor: null }));
+    server.use(
+      http.delete("*/api/v1/documents/:id", ({ params }) => {
+        deleted.push(String(params.id));
+        items = [];
+
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    renderWithQuery(<DocumentsView />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete contract.pdf" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(deleted).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete contract.pdf" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+
+    expect(await screen.findByText("You have no documents yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(deleted).toEqual(["1"]);
+  });
+
+  it("keeps the confirmation open when deleting fails", async () => {
+    listReturns(() => ({ items: [doc("1", "contract.pdf")], next_cursor: null }));
+    server.use(http.delete("*/api/v1/documents/:id", () => new HttpResponse(null, { status: 500 })));
+    renderWithQuery(<DocumentsView />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete contract.pdf" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+
+    expect(await within(screen.getByRole("dialog")).findByRole("alert")).toBeInTheDocument();
   });
 
   it("asks again only while some document is still being processed", () => {

@@ -2,15 +2,19 @@
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { WakingNotice } from "@/components/waking-notice";
+import { useMe } from "@/hooks/use-me";
 import { listDocuments } from "@/lib/api/documents";
-import type { DocumentList } from "@/lib/api/types";
+import type { Document, DocumentList } from "@/lib/api/types";
 import { hasFilters, parseFilters, toSearchParams, type Filters } from "@/lib/documents/filters";
+import { DeleteDialog } from "./delete-dialog";
 import { DocumentFilters } from "./document-filters";
 import { DocumentTable } from "./document-table";
+import { UploadPanel } from "./upload-panel";
 
 /** pollInterval asks again every 3 s while a document is being processed. */
 export function pollInterval(pages: DocumentList[] | undefined): number | false {
@@ -25,6 +29,13 @@ export function DocumentsView() {
   const router = useRouter();
   const filters = parseFilters(useSearchParams());
   const address = toSearchParams(filters).toString();
+  const { data: account } = useMe();
+  const [toDelete, setToDelete] = useState<Document | null>(null);
+
+  // A member deletes only what they uploaded. The API enforces this rule; here
+  // it only hides a button that would fail.
+  const canDelete = (document: Document) =>
+    account !== undefined && (account.role !== "member" || document.uploaded_by === account.user_id);
 
   const list = useInfiniteQuery({
     queryKey: ["documents", filters],
@@ -45,6 +56,7 @@ export function DocumentsView() {
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-semibold">Documents</h1>
+      <UploadPanel />
       <DocumentFilters key={address} filters={filters} onChange={setFilters} />
 
       {/* A failure while there is data keeps the data on screen. */}
@@ -72,12 +84,18 @@ export function DocumentsView() {
               <Button onClick={() => setFilters({})}>Clear filters</Button>
             </>
           ) : (
-            <p>You have no documents yet.</p>
+            <>
+              <p>You have no documents yet.</p>
+              <p className="text-sm">Upload a PDF to start. Use only fictitious documents.</p>
+            </>
           )}
         </div>
       )}
 
-      {documents.length > 0 && <DocumentTable documents={documents} />}
+      {documents.length > 0 && (
+        <DocumentTable documents={documents} canDelete={canDelete} onDelete={setToDelete} />
+      )}
+      {toDelete && <DeleteDialog document={toDelete} onClose={() => setToDelete(null)} />}
 
       {list.hasNextPage && (
         <Button className="self-center" onClick={() => list.fetchNextPage()} pending={list.isFetchingNextPage}>
