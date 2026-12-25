@@ -16,6 +16,22 @@ Aktenlens is a multi-tenant AI document intelligence platform: a company uploads
 
 Good to know: the free server sleeps when idle, so the first request can take about a minute. Each company can process 5 documents and ask 5 questions per day. Upload only fictitious documents: their text is sent to OpenAI.
 
+## Screenshots
+
+Taken in production with the sample documents above.
+
+### Ask a question and check the sources
+
+![A question about the service agreement, the answer and the text it was taken from](docs/images/ask.jpg)
+
+### Documents
+
+![The list of the three sample documents, with upload and filters](docs/images/documents.jpg)
+
+### What the AI extracted
+
+![Type, parties, amount, dates and notice period of the service agreement](docs/images/document-detail.jpg)
+
 ## What works today
 
 - **Web front end.** Sign up and sign in, upload by button or drag and drop, filtered document list with live status, extracted data, download, questions with sources and member management. It works on phones.
