@@ -18,7 +18,7 @@ FRONTEND_DIR := frontend
 BUILD_DIR := bin
 MAIN_PATH := ./cmd/api
 
-.PHONY: all build run worker web web-install dev backend test test-race fmt vet lint clean help db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
+.PHONY: all build run worker web web-install dev backend test test-race e2e fmt vet lint clean help db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
 
 # Default target when running only 'make'
 all: help
@@ -53,6 +53,9 @@ test: ## Run all tests (backend and frontend)
 
 # -race needs a 64-bit C compiler (cgo). The old 32-bit MinGW fails, so the
 # race detector is a separate target; CI runs it on Linux.
+e2e: ## Run the end-to-end tests (needs "make dev" and "make migrate" first)
+	cd $(FRONTEND_DIR) && npm run e2e
+
 test-race: ## Run all backend tests with the race detector
 	@echo "==> Running tests with the race detector..."
 	cd $(BACKEND_DIR) && go test -race ./...
