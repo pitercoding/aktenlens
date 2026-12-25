@@ -16,3 +16,5 @@ export type Extraction = Schemas["Extraction"];
 export type DownloadLink = Schemas["DownloadLink"];
 export type AskResponse = Schemas["AskResponse"];
 export type Citation = Schemas["Citation"];
+export type RegisterRequest = Schemas["RegisterRequest"];
+export type LoginRequest = Schemas["LoginRequest"];
