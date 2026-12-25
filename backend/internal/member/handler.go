@@ -7,9 +7,12 @@ package member
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,17 +30,40 @@ type authenticator interface {
 
 // memberLister is the query this package uses. *store.Queries satisfies it.
 type memberLister interface {
-	ListMembersByTenant(ctx context.Context, tenantID uuid.UUID) ([]store.ListMembersByTenantRow, error)
+	ListMembersByTenant(ctx context.Context, arg store.ListMembersByTenantParams) ([]store.ListMembersByTenantRow, error)
 }
+
+// Page sizes of the list.
+const (
+	DefaultPageSize = 10
+	MaxPageSize     = 100
+)
+
+// memberAdder is the use case behind POST. *auth.Service satisfies it.
+type memberAdder interface {
+	AddMember(ctx context.Context, actor auth.Account, in auth.AddMemberInput) (auth.Member, error)
+}
+
+// AddsPerHour is how many members one user may try to add in an hour. Each try
+// costs a password hash and can reveal that an e-mail has an account.
+const AddsPerHour = 20
 
 // Handler serves the member endpoints.
 type Handler struct {
 	authn   authenticator
 	members memberLister
+	adder   memberAdder
+	limiter *platform.Limiter
 }
 
-func NewHandler(authn authenticator, members memberLister) *Handler {
-	return &Handler{authn: authn, members: members}
+// NewHandler builds the handler.
+func NewHandler(authn authenticator, members memberLister, adder memberAdder) *Handler {
+	return &Handler{
+		authn:   authn,
+		members: members,
+		adder:   adder,
+		limiter: platform.NewLimiter(AddsPerHour, time.Hour),
+	}
 }
 
 // RegisterRoutes attaches the member routes to mux. Every route needs a
@@ -48,6 +74,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	}
 
 	mux.Handle("GET /api/v1/members", adminOnly(h.list))
+	mux.Handle("POST /api/v1/members", adminOnly(h.add))
 }
 
 type memberResponse struct {
@@ -57,13 +84,46 @@ type memberResponse struct {
 	JoinedAt time.Time   `json:"joined_at"`
 }
 
-// listResponse wraps the list in an object, so fields (like pagination) can
-// be added later without breaking clients.
+// listResponse is one page. NextCursor is null on the last one.
 type listResponse struct {
-	Members []memberResponse `json:"members"`
+	Members    []memberResponse `json:"members"`
+	NextCursor *string          `json:"next_cursor"`
 }
 
-// list answers with the members of the caller's own tenant.
+// parsePage reads ?limit= and ?cursor=. It returns the query parameters (still
+// without the tenant) and the page size, or one message per bad parameter.
+func parsePage(values url.Values) (store.ListMembersByTenantParams, int, map[string]string) {
+	var params store.ListMembersByTenantParams
+
+	limit := DefaultPageSize
+	problems := make(map[string]string)
+
+	if raw := values.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > MaxPageSize {
+			problems["limit"] = fmt.Sprintf("must be a whole number from 1 to %d", MaxPageSize)
+		} else {
+			limit = n
+		}
+	}
+
+	if raw := values.Get("cursor"); raw != "" {
+		cursor, err := platform.ParseCursor(raw)
+		if err != nil {
+			problems["cursor"] = "is not a valid cursor"
+		} else {
+			params.AfterCreatedAt = &cursor.CreatedAt
+			params.AfterID = &cursor.ID
+		}
+	}
+
+	// One row more than asked tells whether there is a next page.
+	params.RowLimit = int32(limit) + 1 //nolint:gosec // G115: limit is at most MaxPageSize.
+
+	return params, limit, problems
+}
+
+// list answers with one page of the members of the caller's own tenant.
 //
 // The tenant ID comes from the authenticated account, which RequireAuth
 // loaded from the database. This handler never reads a tenant from the URL,
@@ -78,11 +138,28 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.members.ListMembersByTenant(r.Context(), account.TenantID)
+	params, limit, problems := parsePage(r.URL.Query())
+	if len(problems) > 0 {
+		platform.WriteValidationProblem(w, problems)
+
+		return
+	}
+	params.TenantID = account.TenantID
+
+	rows, err := h.members.ListMembersByTenant(r.Context(), params)
 	if err != nil {
 		writeInternalError(w, "list members", err)
 
 		return
+	}
+
+	var next *string
+
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		cursor := platform.Cursor{CreatedAt: last.JoinedAt, ID: last.UserID}.String()
+		next = &cursor
 	}
 
 	members := make([]memberResponse, 0, len(rows))
@@ -104,7 +181,64 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	platform.WriteJSON(w, http.StatusOK, listResponse{Members: members})
+	platform.WriteJSON(w, http.StatusOK, listResponse{Members: members, NextCursor: next})
+}
+
+type addRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	Role     string `json:"role"`
+}
+
+// add creates a member in the caller's own tenant. As in list, the tenant
+// comes only from the session: a tenant_id in the body is rejected as an
+// unknown field.
+func (h *Handler) add(w http.ResponseWriter, r *http.Request) {
+	account, ok := auth.AccountFrom(r.Context())
+	if !ok {
+		// Cannot happen behind RequireAuth: fail closed.
+		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	if allowed, retryAfter := h.limiter.Allow(account.UserID.String()); !allowed {
+		// Whole seconds, rounded up, never 0.
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter/time.Second)+1))
+		platform.WriteProblem(w, http.StatusTooManyRequests, "too many attempts, try again later")
+
+		return
+	}
+
+	var req addRequest
+	if !platform.DecodeJSON(w, r, &req) {
+		return
+	}
+
+	added, err := h.adder.AddMember(r.Context(), account, auth.AddMemberInput(req))
+
+	var validationErr *auth.ValidationError
+
+	switch {
+	case errors.As(err, &validationErr):
+		platform.WriteValidationProblem(w, validationErr.Fields)
+
+	case errors.Is(err, auth.ErrRoleNotAllowed):
+		platform.WriteProblem(w, http.StatusForbidden, "you do not have permission to do this")
+
+	case errors.Is(err, auth.ErrEmailTaken):
+		platform.WriteProblem(w, http.StatusConflict, "an account with this e-mail already exists")
+
+	case errors.Is(err, auth.ErrMemberLimit):
+		platform.WriteProblem(w, http.StatusConflict,
+			fmt.Sprintf("a company can have at most %d members", auth.MaxMembers))
+
+	case err != nil:
+		writeInternalError(w, "add member", err)
+
+	default:
+		platform.WriteJSON(w, http.StatusCreated, memberResponse(added))
+	}
 }
 
 // writeInternalError logs the real error and tells the client nothing about it.

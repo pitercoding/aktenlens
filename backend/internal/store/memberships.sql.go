@@ -12,6 +12,42 @@ import (
 	"github.com/google/uuid"
 )
 
+const addMembership = `-- name: AddMembership :one
+INSERT INTO memberships (user_id, tenant_id, role)
+VALUES (
+        $1,
+        $2,
+        $3
+    )
+RETURNING created_at
+`
+
+type AddMembershipParams struct {
+	UserID   uuid.UUID
+	TenantID uuid.UUID
+	Role     string
+}
+
+func (q *Queries) AddMembership(ctx context.Context, arg AddMembershipParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, addMembership, arg.UserID, arg.TenantID, arg.Role)
+	var created_at time.Time
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
+const countMembers = `-- name: CountMembers :one
+SELECT count(*)
+FROM memberships
+WHERE tenant_id = $1
+`
+
+func (q *Queries) CountMembers(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMembers, tenantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createMembership = `-- name: CreateMembership :exec
 INSERT INTO memberships (user_id, tenant_id, role)
 VALUES (
@@ -40,9 +76,24 @@ SELECT u.id AS user_id,
 FROM memberships m
     JOIN users u ON u.id = m.user_id
 WHERE m.tenant_id = $1
+    AND (
+        $2::timestamptz IS NULL
+        OR (m.created_at, u.id) > (
+            $2::timestamptz,
+            $3::uuid
+        )
+    )
 ORDER BY m.created_at,
     u.id
+LIMIT $4
 `
+
+type ListMembersByTenantParams struct {
+	TenantID       uuid.UUID
+	AfterCreatedAt *time.Time
+	AfterID        *uuid.UUID
+	RowLimit       int32
+}
 
 type ListMembersByTenantRow struct {
 	UserID   uuid.UUID
@@ -51,10 +102,16 @@ type ListMembersByTenantRow struct {
 	JoinedAt time.Time
 }
 
-// Tenant-scoped: always filtered by tenant_id.
+// Tenant-scoped: always filtered by tenant_id. Oldest member first. The cursor
+// (after_created_at, after_id) is the last row of the previous page.
 // Columns are listed on purpose, so password_hash can never leak from here.
-func (q *Queries) ListMembersByTenant(ctx context.Context, tenantID uuid.UUID) ([]ListMembersByTenantRow, error) {
-	rows, err := q.db.Query(ctx, listMembersByTenant, tenantID)
+func (q *Queries) ListMembersByTenant(ctx context.Context, arg ListMembersByTenantParams) ([]ListMembersByTenantRow, error) {
+	rows, err := q.db.Query(ctx, listMembersByTenant,
+		arg.TenantID,
+		arg.AfterCreatedAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -76,4 +133,20 @@ func (q *Queries) ListMembersByTenant(ctx context.Context, tenantID uuid.UUID) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockTenant = `-- name: LockTenant :one
+SELECT id
+FROM tenants
+WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Locks the tenant row until the transaction ends, so two "add member"
+// requests of one tenant run one after the other and the count stays true.
+// NO KEY UPDATE does not block inserts that only point to the tenant.
+func (q *Queries) LockTenant(ctx context.Context, tenantID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockTenant, tenantID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }

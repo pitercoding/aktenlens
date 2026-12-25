@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pitercoding/aktenlens/backend/internal/document"
+	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/platform/testdb"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
@@ -489,7 +490,7 @@ func TestList(t *testing.T) {
 
 		var (
 			got   []string
-			after *document.Cursor
+			after *platform.Cursor
 			pages int
 		)
 		for {

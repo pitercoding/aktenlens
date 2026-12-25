@@ -1,4 +1,4 @@
-package document_test
+package platform_test
 
 import (
 	"encoding/base64"
@@ -7,17 +7,17 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pitercoding/aktenlens/backend/internal/document"
+	"github.com/pitercoding/aktenlens/backend/internal/platform"
 )
 
 func TestCursorRoundTrip(t *testing.T) {
 	// Postgres keeps microseconds, so the cursor must not lose them.
-	want := document.Cursor{
+	want := platform.Cursor{
 		CreatedAt: time.Date(2026, 12, 17, 10, 30, 15, 123456000, time.UTC),
 		ID:        uuid.New(),
 	}
 
-	got, err := document.ParseCursor(want.String())
+	got, err := platform.ParseCursor(want.String())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestParseCursorRejectsGarbage(t *testing.T) {
 
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := document.ParseCursor(value)
+			_, err := platform.ParseCursor(value)
 
 			if err == nil {
 				t.Fatal("expected an error")

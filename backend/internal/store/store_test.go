@@ -102,7 +102,7 @@ func TestListMembersByTenant(t *testing.T) {
 
 	// roles maps e-mail -> role, so the check does not depend on row order.
 	roles := func(tenantID uuid.UUID) map[string]string {
-		members, err := q.ListMembersByTenant(ctx, tenantID)
+		members, err := q.ListMembersByTenant(ctx, store.ListMembersByTenantParams{TenantID: tenantID, RowLimit: 100})
 		if err != nil {
 			t.Fatalf("list members: %v", err)
 		}

@@ -1,0 +1,52 @@
+name: ci-frontend
+
+# On push to main: only if the frontend or the API contract changes. On PRs:
+# always.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - "api/openapi.yaml"
+      - ".github/workflows/ci-frontend.yml"
+  # No paths filter here: a required check must run on every PR, otherwise PRs
+  # that don't touch frontend/ would wait forever.
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Not named "test" or "lint": those are the required checks of the backend.
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # ci installs exactly what package-lock.json says.
+      - run: npm ci
+
+      # The TypeScript types must match api/openapi.yaml.
+      - name: Check the API types
+        run: npm run gen:api:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build

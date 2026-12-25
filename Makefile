@@ -7,17 +7,18 @@ SHELL := bash
 # Export only what the API and goose read from .env. A bare 'export' would
 # export everything. A variable that is not in .env is exported as an empty
 # string, which the API treats as "use the default".
-export DATABASE_URL COOKIE_SECURE TRUSTED_ORIGINS TRUSTED_PROXY_HOPS STORAGE_DRIVER STORAGE_DIR R2_ENDPOINT R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY WORKER_CONCURRENCY WORKER_POLL_INTERVAL WORKER_EMBEDDED WORKER_PDF_MEMORY_MB LLM_PROVIDER OPENAI_API_KEY OPENAI_MODEL OPENAI_EMBEDDING_MODEL OPENAI_BASE_URL LLM_TIMEOUT LLM_MAX_INPUT_CHARS LLM_DAILY_CALL_LIMIT LLM_DAILY_ASK_LIMIT
+export DATABASE_URL COOKIE_SECURE TRUSTED_ORIGINS TRUSTED_PROXY_HOPS PROXY_SECRET STORAGE_DRIVER STORAGE_DIR R2_ENDPOINT R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY WORKER_CONCURRENCY WORKER_POLL_INTERVAL WORKER_EMBEDDED WORKER_PDF_MEMORY_MB LLM_PROVIDER OPENAI_API_KEY OPENAI_MODEL OPENAI_EMBEDDING_MODEL OPENAI_BASE_URL LLM_TIMEOUT LLM_MAX_INPUT_CHARS LLM_DAILY_CALL_LIMIT LLM_DAILY_ASK_LIMIT
 
 
 APP_NAME := aktenlens-api
 # go.mod lives in backend/, so every Go command runs from there.
 BACKEND_DIR := backend
+FRONTEND_DIR := frontend
 # Paths below are relative to backend/ (backend/bin is in .gitignore).
 BUILD_DIR := bin
 MAIN_PATH := ./cmd/api
 
-.PHONY: all build run worker dev test test-race fmt vet lint clean help db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
+.PHONY: all build run worker web web-install dev test test-race fmt vet lint clean help db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
 
 # Default target when running only 'make'
 all: help
@@ -34,13 +35,21 @@ worker: ## Run the background worker (needs pdftotext and a storage in .env)
 	@echo "==> Running the worker..."
 	cd $(BACKEND_DIR) && go run ./cmd/worker
 
-dev: ## Start everything in Docker (PostgreSQL + API + worker)
+web: ## Run the frontend on http://localhost:3000 (needs npm)
+	@echo "==> Running the frontend..."
+	cd $(FRONTEND_DIR) && npm run dev
+
+web-install: ## Install the frontend packages
+	cd $(FRONTEND_DIR) && npm ci
+
+dev: ## Start the backend in Docker (PostgreSQL + API + worker)
 	@echo "==> Starting the full stack in Docker..."
 	docker compose up --build
 
-test: ## Run all backend tests
+test: ## Run all tests (backend and frontend)
 	@echo "==> Running tests..."
 	cd $(BACKEND_DIR) && go test ./...
+	cd $(FRONTEND_DIR) && npm test
 
 # -race needs a 64-bit C compiler (cgo). The old 32-bit MinGW fails, so the
 # race detector is a separate target; CI runs it on Linux.
@@ -56,9 +65,10 @@ vet: ## Look for suspicious code (go vet)
 	@echo "==> Running vet..."
 	cd $(BACKEND_DIR) && go vet ./...
 
-lint: ## Run golangci-lint (includes gosec)
-	@echo "==> Running golangci-lint..."
+lint: ## Run golangci-lint (includes gosec) and ESLint
+	@echo "==> Running linters..."
 	cd $(BACKEND_DIR) && golangci-lint run
+	cd $(FRONTEND_DIR) && npm run lint
 
 clean: ## Remove build artifacts
 	@echo "==> Cleaning artifacts..."

@@ -8,6 +8,31 @@ updates:
     commit-message:
       prefix: "build(deps)"
 
+  # npm packages of the frontend
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      # Both packages must have the same version.
+      tailwind:
+        patterns: ["tailwindcss", "@tailwindcss/*"]
+    ignore:
+      # The plugins inside eslint-config-next do not support ESLint 10 yet.
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
+      # jsdom 30+ breaks file uploads in Vitest tests (a Vitest bug).
+      - dependency-name: "jsdom"
+        update-types: ["version-update:semver-major"]
+      # openapi-typescript and the ESLint plugins need TypeScript 5.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # The types follow the Node version we run (22).
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
   # Actions used in .github/workflows
   - package-ecosystem: "github-actions"
     directory: "/"
