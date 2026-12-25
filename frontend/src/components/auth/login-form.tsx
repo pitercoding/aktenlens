@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { login } from "@/lib/api/auth";
 import { authErrorMessage } from "@/lib/auth-messages";
-import { WakingNotice } from "./waking-notice";
+import { WakingNotice } from "@/components/waking-notice";
 
 export function LoginForm() {
   const router = useRouter();

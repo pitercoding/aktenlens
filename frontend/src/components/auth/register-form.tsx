@@ -11,7 +11,7 @@ import { login, register } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/client";
 import type { RegisterRequest } from "@/lib/api/types";
 import { authErrorMessage } from "@/lib/auth-messages";
-import { WakingNotice } from "./waking-notice";
+import { WakingNotice } from "@/components/waking-notice";
 
 // createAndSignIn creates the account and then signs in, since the API does
 // not do both. When only the second step fails the account exists, so sending
