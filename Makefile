@@ -86,9 +86,9 @@ backend: ## Start PostgreSQL, API and worker, without the frontend (use with "ma
 	@echo "==> Starting the backend in Docker..."
 	docker compose up --build api worker
 
-observability: ## Start everything, plus Prometheus (:9090) and Grafana (:3001)
-	@echo "==> Starting the stack with observability: http://localhost:3001"
-	docker compose --profile observability up --build
+observability: ## Start everything, plus Prometheus (:9090), Grafana (:3001) and Jaeger (:16686)
+	@echo "==> Grafana: http://localhost:3001   Jaeger: http://localhost:16686"
+	COMPOSE_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile observability up --build
 
 observability-stop: ## Stop everything started by "make observability"
 	docker compose --profile observability stop
