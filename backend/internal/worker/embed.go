@@ -8,11 +8,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/extract"
 	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/tracing"
 )
 
 // ActionEmbedded is the audit log action written when a document can be
@@ -88,7 +90,10 @@ func (h *Embed) run(ctx context.Context, job jobs.Job) error {
 		return fmt.Errorf("%w: %w", jobs.ErrPermanent, analyze.ErrBudgetExceeded)
 	}
 
-	out, err := h.embedder.Embed(ctx, chunks)
+	spanCtx, span := tracing.Start(ctx, "ai embed", attribute.Int("aktenlens.ai.texts", len(chunks)))
+	out, err := h.embedder.Embed(spanCtx, chunks)
+	span.SetAttributes(tracing.ModelUsage(h.embedder.Model(), out.Usage.InputTokens, out.Usage.OutputTokens)...)
+	tracing.End(span, err)
 	if errors.Is(err, analyze.ErrInvalidResult) || errors.Is(err, analyze.ErrRejected) {
 		// The same text will give the same result.
 		return fmt.Errorf("%w: %w", jobs.ErrPermanent, err)

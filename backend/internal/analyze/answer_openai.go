@@ -69,7 +69,7 @@ func (o *OpenAIAnswerer) Answer(ctx context.Context, question string, excerpts [
 		return AnswerOutput{}, err
 	}
 
-	return AnswerOutput{Answer: answer, Usage: reply.usage}, nil
+	return AnswerOutput{Answer: answer, Usage: reply.usage, Model: o.model}, nil
 }
 
 // OpenAnswerer builds the Answerer that the settings ask for, like Open.

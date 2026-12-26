@@ -19,9 +19,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/tracing"
 )
 
 // ActionAsked is the audit log action of a question that reached the AI.
@@ -106,7 +108,10 @@ func (s *Service) Ask(ctx context.Context, in Input) (Result, error) {
 		return Result{}, fmt.Errorf("ask: reserve a question: %w", err)
 	}
 
-	embedded, err := s.embedder.Embed(ctx, []string{question})
+	spanCtx, span := tracing.Start(ctx, "ai embed", attribute.Int("aktenlens.ai.texts", 1))
+	embedded, err := s.embedder.Embed(spanCtx, []string{question})
+	span.SetAttributes(tracing.ModelUsage(s.embedder.Model(), embedded.Usage.InputTokens, embedded.Usage.OutputTokens)...)
+	tracing.End(span, err)
 	if err != nil {
 		return Result{}, s.providerError(ctx, reservation, err)
 	}
@@ -140,7 +145,10 @@ func (s *Service) Ask(ctx context.Context, in Input) (Result, error) {
 		excerpts[i] = row.Content
 	}
 
-	out, err := s.answerer.Answer(ctx, question, excerpts)
+	spanCtx, span = tracing.Start(ctx, "ai answer")
+	out, err := s.answerer.Answer(spanCtx, question, excerpts)
+	span.SetAttributes(tracing.ModelUsage(out.Model, out.Usage.InputTokens, out.Usage.OutputTokens)...)
+	tracing.End(span, err)
 	if err != nil {
 		return Result{}, s.providerError(ctx, reservation, err)
 	}

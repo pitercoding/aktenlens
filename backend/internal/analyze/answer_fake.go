@@ -23,6 +23,7 @@ func NewFakeAnswerer() *FakeAnswerer {
 	return &FakeAnswerer{Out: AnswerOutput{
 		Answer: Answer{Answered: true, Text: "This is a fake answer from the first excerpt.", Sources: []int{1}},
 		Usage:  Usage{InputTokens: 900, OutputTokens: 60},
+		Model:  "fake-model",
 	}}
 }
 
