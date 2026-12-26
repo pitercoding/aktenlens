@@ -11,6 +11,7 @@ import (
 
 	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/extract"
+	"github.com/pitercoding/aktenlens/backend/internal/metrics"
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/worker"
@@ -59,6 +60,11 @@ func run() error {
 		return err
 	}
 
+	metricsAddr, err := metrics.LoadAddr(os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -90,6 +96,16 @@ func run() error {
 	p, err := worker.New(cfg, pool, files, extractor, analyzer, embedder, budget)
 	if err != nil {
 		return err
+	}
+
+	metricsListener, stopMetrics, err := metrics.New().Start(metricsAddr)
+	if err != nil {
+		return err
+	}
+	// Deferred, so the metrics stay up while the last jobs finish.
+	defer stopMetrics()
+	if metricsListener != nil {
+		slog.Info("serving metrics", "address", metricsListener.String())
 	}
 
 	// Only the name of the provider: never the whole config (it has the key).

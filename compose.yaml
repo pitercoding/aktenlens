@@ -38,6 +38,8 @@ services:
       # The local Compose stack is plain HTTP (no HTTPS), and browsers do not
       # keep a Secure cookie there. In production this stays unset (= true).
       COOKIE_SECURE: "false"
+      # Reachable only inside the Compose network (the port is not published).
+      METRICS_ADDR: ":9090"
       # Empty = the defaults (JSON, info).
       LOG_FORMAT: ${LOG_FORMAT:-}
       LOG_LEVEL: ${LOG_LEVEL:-}
@@ -76,6 +78,7 @@ services:
       STORAGE_DIR: /data/uploads
       LOG_FORMAT: ${LOG_FORMAT:-}
       LOG_LEVEL: ${LOG_LEVEL:-}
+      METRICS_ADDR: ":9090"
       WORKER_CONCURRENCY: "2"
       WORKER_POLL_INTERVAL: 2s
       # Cap of the memory of one pdftotext run, in MiB (8x what a 10 MiB PDF needs).

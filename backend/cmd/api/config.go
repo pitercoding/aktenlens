@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pitercoding/aktenlens/backend/internal/analyze"
+	"github.com/pitercoding/aktenlens/backend/internal/metrics"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 )
 
@@ -42,6 +43,9 @@ type config struct {
 	// LLM holds the AI settings, for the questions and for the embedded worker.
 	// main fills it with analyze.LoadConfig.
 	LLM analyze.Config
+
+	// Metrics counts the requests. main fills it; nil means nothing is counted.
+	Metrics *metrics.Metrics
 }
 
 // loadConfig reads and validates the settings. getenv is os.Getenv in
