@@ -72,7 +72,7 @@ type EnqueueInput struct {
 	Kind       string
 }
 
-// Enqueue puts a job in the queue. It reports false (and no error) when the
+// Enqueue puts a job in the queue, with the trace of ctx. It reports false (and no error) when the
 // same work was already queued: asking twice is safe.
 //
 // It takes a *store.Queries, not the pool, so the caller chooses where it runs.
@@ -89,6 +89,7 @@ func Enqueue(ctx context.Context, q *store.Queries, in EnqueueInput) (created bo
 		DocumentID:     in.DocumentID,
 		Kind:           in.Kind,
 		IdempotencyKey: Key(in.Kind, in.DocumentID),
+		Traceparent:    traceParent(ctx),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The key already existed, so nothing was inserted.
@@ -99,6 +100,27 @@ func Enqueue(ctx context.Context, q *store.Queries, in EnqueueInput) (created bo
 	}
 
 	return true, nil
+}
+
+// Requeue starts a finished job over (succeeded or dead), now with the trace of
+// ctx. It reports false when there is no such job to restart: it does not exist,
+// or it is queued or running. Like Enqueue, it runs where the caller chooses.
+func Requeue(ctx context.Context, q *store.Queries, in EnqueueInput) (restarted bool, err error) {
+	if !slices.Contains(validKinds, in.Kind) {
+		return false, ErrInvalidKind
+	}
+
+	n, err := q.RequeueJob(ctx, store.RequeueJobParams{
+		TenantID:    in.TenantID,
+		DocumentID:  in.DocumentID,
+		Kind:        in.Kind,
+		Traceparent: traceParent(ctx),
+	})
+	if err != nil {
+		return false, fmt.Errorf("jobs: requeue: %w", err)
+	}
+
+	return n > 0, nil
 }
 
 // Job is a job that a worker has taken. It is everything the worker needs to
@@ -113,6 +135,9 @@ type Job struct {
 	// limit: failing on the last attempt kills the job.
 	Attempt     int
 	MaxAttempts int
+
+	// TraceParent is the trace of whoever queued the job, or "".
+	TraceParent string
 }
 
 // Queue is the worker's side of the queue: take a job, then complete it or
@@ -173,7 +198,13 @@ func (q *Queue) Claim(ctx context.Context) (Job, error) {
 		return Job{}, fmt.Errorf("jobs: claim: %w", err)
 	}
 
+	var parent string
+	if row.Traceparent != nil {
+		parent = *row.Traceparent
+	}
+
 	return Job{
+		TraceParent: parent,
 		ID:          row.ID,
 		TenantID:    row.TenantID,
 		DocumentID:  row.DocumentID,

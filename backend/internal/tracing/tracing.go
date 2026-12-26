@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -17,6 +18,21 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 )
+
+// flushTimeout limits Flush: the platform does not wait forever for a program
+// to stop.
+const flushTimeout = 5 * time.Second
+
+// Flush sends the spans still in memory, with the shutdown that Setup returned.
+// It is called when the program ends, so it has a context of its own.
+func Flush(shutdown func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
+	defer cancel()
+
+	if err := shutdown(ctx); err != nil {
+		slog.WarnContext(ctx, "tracing: could not send the last spans", "error", err)
+	}
+}
 
 // tracerName identifies who created a span.
 const tracerName = "github.com/pitercoding/aktenlens/backend"

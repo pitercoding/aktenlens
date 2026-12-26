@@ -1,12 +1,13 @@
 -- Idempotent: if the key already exists, nothing is inserted and no row comes
 -- back (pgx.ErrNoRows). The caller reads that as "this job already exists".
 -- name: EnqueueJob :one
-INSERT INTO jobs (tenant_id, document_id, kind, idempotency_key)
+INSERT INTO jobs (tenant_id, document_id, kind, idempotency_key, traceparent)
 VALUES (
         sqlc.arg(tenant_id),
         sqlc.arg(document_id),
         sqlc.arg(kind),
-        sqlc.arg(idempotency_key)
+        sqlc.arg(idempotency_key),
+        sqlc.narg(traceparent)
     ) ON CONFLICT (idempotency_key) DO NOTHING
 RETURNING *;
 
@@ -107,6 +108,7 @@ SET status = 'queued',
     run_after = NOW(),
     locked_at = NULL,
     last_error = NULL,
+    traceparent = sqlc.narg(traceparent),
     updated_at = NOW()
 WHERE tenant_id = sqlc.arg(tenant_id)
     AND document_id = sqlc.arg(document_id)

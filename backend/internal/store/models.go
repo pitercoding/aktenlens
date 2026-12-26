@@ -78,6 +78,7 @@ type Job struct {
 	IdempotencyKey string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	Traceparent    *string
 }
 
 type LlmUsage struct {

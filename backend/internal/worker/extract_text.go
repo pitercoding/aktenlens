@@ -169,11 +169,9 @@ func (h *ExtractText) save(ctx context.Context, job jobs.Job, text string) error
 // started again: its input is new, so the step must run again. A job that is
 // queued or running is left alone.
 func queueNext(ctx context.Context, q *store.Queries, job jobs.Job, kind string) error {
-	created, err := jobs.Enqueue(ctx, q, jobs.EnqueueInput{
-		TenantID:   job.TenantID,
-		DocumentID: job.DocumentID,
-		Kind:       kind,
-	})
+	next := jobs.EnqueueInput{TenantID: job.TenantID, DocumentID: job.DocumentID, Kind: kind}
+
+	created, err := jobs.Enqueue(ctx, q, next)
 	if err != nil {
 		return fmt.Errorf("queue the %s job: %w", kind, err)
 	}
@@ -181,12 +179,7 @@ func queueNext(ctx context.Context, q *store.Queries, job jobs.Job, kind string)
 		return nil
 	}
 
-	_, err = q.RequeueJob(ctx, store.RequeueJobParams{
-		TenantID:   job.TenantID,
-		DocumentID: job.DocumentID,
-		Kind:       kind,
-	})
-	if err != nil {
+	if _, err := jobs.Requeue(ctx, q, next); err != nil {
 		return fmt.Errorf("queue the %s job again: %w", kind, err)
 	}
 
