@@ -38,6 +38,9 @@ services:
       # The local Compose stack is plain HTTP (no HTTPS), and browsers do not
       # keep a Secure cookie there. In production this stays unset (= true).
       COOKIE_SECURE: "false"
+      # Empty = the defaults (JSON, info).
+      LOG_FORMAT: ${LOG_FORMAT:-}
+      LOG_LEVEL: ${LOG_LEVEL:-}
       # Development only: files live in a Docker volume shared with the worker
       # (the worker must read what the API saves). Production uses Cloudflare R2.
       STORAGE_DRIVER: local
@@ -71,6 +74,8 @@ services:
       # The same storage as the API: it reads the files that the API saved.
       STORAGE_DRIVER: local
       STORAGE_DIR: /data/uploads
+      LOG_FORMAT: ${LOG_FORMAT:-}
+      LOG_LEVEL: ${LOG_LEVEL:-}
       WORKER_CONCURRENCY: "2"
       WORKER_POLL_INTERVAL: 2s
       # Cap of the memory of one pdftotext run, in MiB (8x what a 10 MiB PDF needs).

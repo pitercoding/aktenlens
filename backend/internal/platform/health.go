@@ -2,7 +2,7 @@ package platform
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -47,7 +47,7 @@ func NewReadyzHandler(db Pinger) http.HandlerFunc {
 		defer cancel()
 
 		if err := db.Ping(ctx); err != nil {
-			log.Printf("readyz: database ping failed: %v", err)
+			slog.Warn("readyz: database ping failed", "error", err)
 
 			WriteJSON(w, http.StatusServiceUnavailable, healthResponse{
 				Status: "unavailable",

@@ -3,7 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -200,7 +200,7 @@ func (h *Handler) setSessionCookie(w http.ResponseWriter, value string, expires 
 
 // writeInternalError logs the real error and tells the client nothing about it.
 func writeInternalError(w http.ResponseWriter, action string, err error) {
-	log.Printf("auth: %s failed: %v", action, err)
+	slog.Error("auth: request failed", "action", action, "error", err)
 
 	platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 }

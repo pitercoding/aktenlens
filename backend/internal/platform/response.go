@@ -2,7 +2,7 @@ package platform
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 )
 
@@ -27,6 +27,6 @@ func writeBody(
 	w.WriteHeader(status)
 
 	if err := json.NewEncoder(w).Encode(body); err != nil {
-		log.Printf("failed to encode response: %v", err)
+		slog.Warn("failed to encode the response", "error", err)
 	}
 }

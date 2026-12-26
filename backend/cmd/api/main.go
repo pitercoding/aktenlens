@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -24,10 +24,11 @@ import (
 var version = "dev"
 
 func main() {
-	// log.Fatal calls os.Exit, which skips deferred calls. Keeping the work in
-	// run() lets the deferred cleanups execute before the process ends.
+	// os.Exit skips deferred calls. Keeping the work in run() lets the deferred
+	// cleanups execute before the process ends.
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("the API stopped with an error", "error", err)
+		os.Exit(1)
 	}
 }
 
@@ -37,13 +38,21 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// The logger comes before everything else, so every other line, including a
+	// wrong setting, is written in the chosen format.
+	logCfg, err := platform.LoadLogConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(platform.NewLogger(os.Stderr, logCfg))
+
 	// Settings first: a wrong value stops the API before it touches the database.
 	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		return err
 	}
 	if !cfg.SecureCookies {
-		log.Print("WARNING: COOKIE_SECURE=false, session cookies travel over plain HTTP. Never do this in production.")
+		slog.Warn("COOKIE_SECURE=false: session cookies travel over plain HTTP, never do this in production")
 	}
 
 	workerCfg, err := worker.LoadConfig(os.Getenv)
@@ -83,7 +92,7 @@ func run() error {
 			return err
 		}
 		// Only the name of the provider: never the whole config (it has the key).
-		log.Printf("Embedded worker enabled: %d workers, AI provider %q", workerCfg.Concurrency, cfg.LLM.Provider)
+		slog.Info("embedded worker enabled", "workers", workerCfg.Concurrency, "ai_provider", cfg.LLM.Provider)
 	}
 
 	// PORT is set by hosting platforms (Render); locally it falls back to 8080.
@@ -99,7 +108,7 @@ func run() error {
 		return fmt.Errorf("listen on %s: %w", srv.Addr, err)
 	}
 
-	log.Printf("Aktenlens API %s listening on %s", version, ln.Addr())
+	slog.Info("Aktenlens API listening", "version", version, "address", ln.Addr().String())
 
 	return serve(ctx, srv, ln, jobPool)
 }

@@ -9,7 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -244,7 +244,7 @@ func (h *Handler) add(w http.ResponseWriter, r *http.Request) {
 // writeInternalError logs the real error and tells the client nothing about it.
 // auth has the same helper; when a third package needs it, it moves to platform.
 func writeInternalError(w http.ResponseWriter, action string, err error) {
-	log.Printf("member: %s failed: %v", action, err)
+	slog.Error("member: request failed", "action", action, "error", err)
 
 	platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 }
