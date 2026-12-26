@@ -148,7 +148,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.members.ListMembersByTenant(r.Context(), params)
 	if err != nil {
-		writeInternalError(w, "list members", err)
+		writeInternalError(r.Context(), w, "list members", err)
 
 		return
 	}
@@ -168,7 +168,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		role, ok := tenant.ParseRole(row.Role)
 		if !ok {
 			// The CHECK constraint makes this impossible: corrupted data.
-			writeInternalError(w, "list members", fmt.Errorf("unknown membership role %q", row.Role))
+			writeInternalError(r.Context(), w, "list members", fmt.Errorf("unknown membership role %q", row.Role))
 
 			return
 		}
@@ -234,7 +234,7 @@ func (h *Handler) add(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("a company can have at most %d members", auth.MaxMembers))
 
 	case err != nil:
-		writeInternalError(w, "add member", err)
+		writeInternalError(r.Context(), w, "add member", err)
 
 	default:
 		platform.WriteJSON(w, http.StatusCreated, memberResponse(added))
@@ -243,8 +243,8 @@ func (h *Handler) add(w http.ResponseWriter, r *http.Request) {
 
 // writeInternalError logs the real error and tells the client nothing about it.
 // auth has the same helper; when a third package needs it, it moves to platform.
-func writeInternalError(w http.ResponseWriter, action string, err error) {
-	slog.Error("member: request failed", "action", action, "error", err)
+func writeInternalError(ctx context.Context, w http.ResponseWriter, action string, err error) {
+	slog.ErrorContext(ctx, "member: request failed", "action", action, "error", err)
 
 	platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 }

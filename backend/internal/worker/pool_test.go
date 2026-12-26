@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"sync"
 	"testing"
@@ -18,7 +17,7 @@ import (
 )
 
 // quiet is a logger that prints nothing, so test output stays readable.
-var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+var quiet = slog.New(slog.DiscardHandler)
 
 // enqueue puts a job of the given kind for the document in the queue.
 func (w *world) enqueue(t *testing.T, doc store.Document, kind string) {

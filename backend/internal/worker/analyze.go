@@ -179,7 +179,7 @@ func (h *Analyze) record(ctx context.Context, job jobs.Job, reservation analyze.
 	defer cancel()
 
 	if err := h.budget.Record(bg, reservation, usage); err != nil {
-		slog.Warn("could not count the tokens of an AI call",
+		slog.WarnContext(ctx, "could not count the tokens of an AI call",
 			"tenant_id", job.TenantID, "document_id", job.DocumentID, "error", err)
 	}
 }
@@ -191,7 +191,7 @@ func (h *Analyze) release(ctx context.Context, reservation analyze.Reservation) 
 	defer cancel()
 
 	if err := h.budget.Release(bg, reservation); err != nil {
-		slog.Warn("could not give a place back to the AI budget",
+		slog.WarnContext(ctx, "could not give a place back to the AI budget",
 			"tenant_id", reservation.TenantID, "error", err)
 	}
 }

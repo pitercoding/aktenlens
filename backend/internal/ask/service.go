@@ -222,6 +222,6 @@ func (s *Service) book(ctx context.Context, what string, do func(context.Context
 	defer cancel()
 
 	if err := do(bg); err != nil {
-		slog.Warn("could not "+what, "error", err)
+		slog.WarnContext(ctx, "could not "+what, "error", err)
 	}
 }

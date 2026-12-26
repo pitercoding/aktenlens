@@ -93,7 +93,7 @@ func (h *Handler) handleAsk(w http.ResponseWriter, r *http.Request) {
 
 	// ErrNotSupported happens with test recorders. A real server supports it.
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("ask: could not extend the write deadline", "error", err)
+		slog.WarnContext(r.Context(), "ask: could not extend the write deadline", "error", err)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), askTimeout)
 	defer cancel()
@@ -129,7 +129,7 @@ func writeError(ctx context.Context, w http.ResponseWriter, err error) {
 		return
 	}
 
-	slog.Error("ask: failed", "error", err)
+	slog.ErrorContext(ctx, "ask: failed", "error", err)
 
 	switch {
 	case errors.Is(err, ErrUnavailable), errors.Is(ctx.Err(), context.DeadlineExceeded):

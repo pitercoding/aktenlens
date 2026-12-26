@@ -20,7 +20,7 @@ import (
 )
 
 // newHandler assembles the whole API: every route, wrapped in the CSRF
-// protection. This is the only place that knows all the parts and connects
+// protection and the request id. This is the only place that knows all the parts and connects
 // them (the "composition root"). Keeping it out of main() lets a test drive
 // the real, complete API with httptest.
 //
@@ -56,7 +56,8 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 
 	// The protection wraps the whole mux, not each route: a route added later
 	// cannot forget it.
-	return protect(mux), nil
+	// The request id is outside everything, so rejected requests have one too.
+	return platform.RequestID(protect(mux)), nil
 }
 
 // newAskService builds the parts that answer questions. A setting that cannot

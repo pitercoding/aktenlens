@@ -5,3 +5,9 @@ linters:
   # gosec adds security checks (hardcoded secrets, weak crypto, unsafe http...).
   enable:
     - gosec
+    # With a context in scope, log with it (slog.ErrorContext, not slog.Error),
+    # otherwise the line loses its request_id.
+    - sloglint
+  settings:
+    sloglint:
+      context: scope

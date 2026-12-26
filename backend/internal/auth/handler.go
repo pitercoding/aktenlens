@@ -108,7 +108,7 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 		platform.WriteProblem(w, http.StatusConflict, "an account with this e-mail already exists")
 
 	case err != nil:
-		writeInternalError(w, "register", err)
+		writeInternalError(r.Context(), w, "register", err)
 
 	default:
 		w.Header().Set("Cache-Control", "no-store")
@@ -139,7 +139,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		platform.WriteProblem(w, http.StatusUnauthorized, "invalid e-mail or password")
 
 	case err != nil:
-		writeInternalError(w, "login", err)
+		writeInternalError(r.Context(), w, "login", err)
 
 	default:
 		h.setSessionCookie(w, session.Token, session.ExpiresAt, 0)
@@ -152,7 +152,7 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	// No cookie is fine: logging out twice is not an error.
 	if cookie, err := r.Cookie(SessionCookieName); err == nil {
 		if err := h.svc.Logout(r.Context(), cookie.Value); err != nil {
-			writeInternalError(w, "logout", err)
+			writeInternalError(r.Context(), w, "logout", err)
 
 			return
 		}
@@ -199,8 +199,8 @@ func (h *Handler) setSessionCookie(w http.ResponseWriter, value string, expires 
 }
 
 // writeInternalError logs the real error and tells the client nothing about it.
-func writeInternalError(w http.ResponseWriter, action string, err error) {
-	slog.Error("auth: request failed", "action", action, "error", err)
+func writeInternalError(ctx context.Context, w http.ResponseWriter, action string, err error) {
+	slog.ErrorContext(ctx, "auth: request failed", "action", action, "error", err)
 
 	platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 }

@@ -162,7 +162,7 @@ func (p *Pool) work(ctx, workCtx context.Context) {
 				return
 			}
 			if !errors.Is(err, jobs.ErrEmpty) {
-				p.logger.Error("could not take a job", "error", err)
+				p.logger.ErrorContext(workCtx, "could not take a job", "error", err)
 			}
 
 			if !sleep(ctx, p.pollInterval) {
@@ -192,30 +192,30 @@ func (p *Pool) process(ctx context.Context, job jobs.Job) {
 	// The work was cut by the end of the grace time. The result is not known,
 	// so nothing is reported: the stale job recovery will take the job back.
 	if ctx.Err() != nil {
-		log.Warn("the job was cut at shutdown and is left for the recovery")
+		log.WarnContext(ctx, "the job was cut at shutdown and is left for the recovery")
 
 		return
 	}
 
 	if err == nil {
 		if err := p.queue.Complete(ctx, job); err != nil {
-			log.Error("could not mark the job as done", "error", err)
+			log.ErrorContext(ctx, "could not mark the job as done", "error", err)
 
 			return
 		}
 
-		log.Info("job done", "duration", time.Since(started))
+		log.InfoContext(ctx, "job done", "duration", time.Since(started))
 
 		return
 	}
 
 	if reportErr := p.queue.Fail(ctx, job, err); reportErr != nil {
-		log.Error("could not report the failure", "error", reportErr, "cause", err)
+		log.ErrorContext(ctx, "could not report the failure", "error", reportErr, "cause", err)
 
 		return
 	}
 
-	log.Warn("job failed", "error", err, "final", jobs.IsFinal(job, err))
+	log.WarnContext(ctx, "job failed", "error", err, "final", jobs.IsFinal(job, err))
 }
 
 // handle finds the handler of the job and runs it. A kind with no handler, or a
@@ -231,7 +231,7 @@ func (p *Pool) handle(ctx context.Context, job jobs.Job) (err error) {
 		if r := recover(); r != nil {
 			// Only the type is kept: the panic message could carry data from a
 			// document, and logs must not.
-			p.logger.Error("a handler panicked", "job_id", job.ID, "panic_type", fmt.Sprintf("%T", r))
+			p.logger.ErrorContext(ctx, "a handler panicked", "job_id", job.ID, "panic_type", fmt.Sprintf("%T", r))
 
 			err = errors.New("the handler panicked")
 		}
@@ -248,9 +248,9 @@ func (p *Pool) reap(ctx, workCtx context.Context) {
 
 		switch {
 		case err != nil && workCtx.Err() == nil:
-			p.logger.Error("could not take back stuck jobs", "error", err)
+			p.logger.ErrorContext(workCtx, "could not take back stuck jobs", "error", err)
 		case n > 0:
-			p.logger.Warn("took back stuck jobs", "count", n)
+			p.logger.WarnContext(workCtx, "took back stuck jobs", "count", n)
 		}
 
 		if !sleep(ctx, p.reapInterval) {
