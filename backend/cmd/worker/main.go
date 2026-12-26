@@ -93,12 +93,14 @@ func run() error {
 		return err
 	}
 
-	p, err := worker.New(cfg, pool, files, extractor, analyzer, embedder, budget)
+	m := metrics.New()
+	p, err := worker.New(cfg, pool, files, extractor, analyzer, embedder, budget,
+		worker.WithJobObserver(m.ObserveJob))
 	if err != nil {
 		return err
 	}
 
-	metricsListener, stopMetrics, err := metrics.New().Start(metricsAddr)
+	metricsListener, stopMetrics, err := m.Start(metricsAddr)
 	if err != nil {
 		return err
 	}

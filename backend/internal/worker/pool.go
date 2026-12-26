@@ -21,6 +21,17 @@ const (
 	defaultGrace = 25 * time.Second
 )
 
+// How an attempt ended, as told to a JobObserver.
+const (
+	ResultSucceeded = "succeeded"
+	ResultRetried   = "retried"
+	ResultDead      = "dead"
+)
+
+// JobObserver is told about every attempt that ran to its end. result is one of
+// the Result constants and duration is the time of the handler.
+type JobObserver func(kind, result string, duration time.Duration)
+
 // Handler does the work of one kind of job. It returns nil on success. An error
 // that wraps jobs.ErrPermanent means "never try again"; any other error means
 // "try again later".
@@ -45,6 +56,7 @@ type Pool struct {
 	reapInterval time.Duration
 	grace        time.Duration
 	logger       *slog.Logger
+	observe      JobObserver
 }
 
 // PoolOption customizes a Pool.
@@ -65,6 +77,9 @@ func WithGrace(d time.Duration) PoolOption { return func(p *Pool) { p.grace = d 
 // WithLogger sets the logger. The default is slog.Default().
 func WithLogger(l *slog.Logger) PoolOption { return func(p *Pool) { p.logger = l } }
 
+// WithJobObserver sets who is told how each job ended (the metrics).
+func WithJobObserver(o JobObserver) PoolOption { return func(p *Pool) { p.observe = o } }
+
 // NewPool checks the settings and builds the pool. handlers maps a job kind to
 // the Handler that does it.
 func NewPool(queue *jobs.Queue, handlers map[string]Handler, opts ...PoolOption) (*Pool, error) {
@@ -75,6 +90,7 @@ func NewPool(queue *jobs.Queue, handlers map[string]Handler, opts ...PoolOption)
 		reapInterval: defaultReapInterval,
 		grace:        defaultGrace,
 		logger:       slog.Default(),
+		observe:      func(string, string, time.Duration) {},
 		handlers:     make(map[string]Handler, len(handlers)),
 	}
 	for _, opt := range opts {
@@ -196,6 +212,16 @@ func (p *Pool) process(ctx context.Context, job jobs.Job) {
 
 		return
 	}
+
+	result := ResultSucceeded
+	switch {
+	case err == nil:
+	case jobs.IsFinal(job, err):
+		result = ResultDead
+	default:
+		result = ResultRetried
+	}
+	p.observe(job.Kind, result, time.Since(started))
 
 	if err == nil {
 		if err := p.queue.Complete(ctx, job); err != nil {

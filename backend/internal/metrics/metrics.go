@@ -27,6 +27,9 @@ const namespace = "aktenlens"
 // request durations. The last ones are for uploads and questions to the AI.
 var durationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}
 
+// jobDurationBuckets are longer: a job reads a PDF or waits for the AI.
+var jobDurationBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300}
+
 // knownMethods are the values the "method" label may have.
 var knownMethods = []string{
 	http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
@@ -43,6 +46,9 @@ type Metrics struct {
 
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
+
+	jobs        *prometheus.CounterVec
+	jobDuration *prometheus.HistogramVec
 }
 
 // New creates the metrics, including the ones of the Go runtime and of the
@@ -62,11 +68,24 @@ func New() *Metrics {
 			Help:      "Time to answer an HTTP request.",
 			Buckets:   durationBuckets,
 		}, []string{"method", "route"}),
+		jobs: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "jobs_processed_total",
+			Help:      "Attempts of background jobs, by how they ended.",
+		}, []string{"kind", "result"}),
+		jobDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: namespace,
+			Name:      "job_duration_seconds",
+			Help:      "Time to run one attempt of a background job.",
+			Buckets:   jobDurationBuckets,
+		}, []string{"kind"}),
 	}
 
 	m.registry.MustRegister(
 		m.requests,
 		m.duration,
+		m.jobs,
+		m.jobDuration,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)

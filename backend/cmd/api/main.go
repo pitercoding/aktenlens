@@ -95,7 +95,7 @@ func run() error {
 	// Otherwise cmd/worker runs it, as a separate program.
 	var jobPool *worker.Pool
 	if workerCfg.Embedded {
-		if jobPool, err = newEmbeddedWorker(workerCfg, cfg.LLM, pool, st); err != nil {
+		if jobPool, err = newEmbeddedWorker(workerCfg, cfg.LLM, pool, st, worker.WithJobObserver(cfg.Metrics.ObserveJob)); err != nil {
 			return err
 		}
 		// Only the name of the provider: never the whole config (it has the key).
@@ -132,7 +132,7 @@ func run() error {
 
 // newEmbeddedWorker builds the worker that runs inside the API. Everything that
 // can be wrong is noticed now, at startup, and not on the first document.
-func newEmbeddedWorker(cfg worker.Config, llm analyze.Config, db *pgxpool.Pool, st storage.Storage) (*worker.Pool, error) {
+func newEmbeddedWorker(cfg worker.Config, llm analyze.Config, db *pgxpool.Pool, st storage.Storage, opts ...worker.PoolOption) (*worker.Pool, error) {
 	if st == nil {
 		return nil, errors.New("WORKER_EMBEDDED=true needs a storage: set STORAGE_DRIVER")
 	}
@@ -150,5 +150,5 @@ func newEmbeddedWorker(cfg worker.Config, llm analyze.Config, db *pgxpool.Pool, 
 		return nil, err
 	}
 
-	return worker.New(cfg, db, st, extractor, analyzer, embedder, budget)
+	return worker.New(cfg, db, st, extractor, analyzer, embedder, budget, opts...)
 }
