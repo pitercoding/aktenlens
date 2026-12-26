@@ -41,6 +41,7 @@ Taken in production with the sample documents above.
 - **AI extraction.** Document type, parties, amount, dates and notice period, returned in a strict JSON schema and validated again in Go. The list can be filtered by type and by expiry date.
 - **Questions with citations.** The text is cut into chunks and stored as vectors with pgvector. A question finds the closest chunks of the tenant, and the model answers from those only. The server builds the citations from its own rows. When the documents do not say, the answer is "not answered".
 - **Cost limits.** A daily limit per tenant for processing and another for questions, reserved before the AI is called.
+- **Observability.** JSON logs with a request id, Prometheus metrics, and OpenTelemetry traces that follow an upload from the API to the worker ([details](#observability)).
 
 ## How it works
 
@@ -163,6 +164,46 @@ To use OpenAI, set `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `OPENAI_MODEL` in
 
 Run `make help` to see all commands.
 
+## Observability
+
+Three questions, three tools:
+
+| Question | Signal | Where |
+| --- | --- | --- |
+| What happened? | Structured logs (`log/slog`) | Terminal; in production, the Render logs |
+| How often, and how slow? | Prometheus metrics | Grafana, local only |
+| Where did the time go? | OpenTelemetry traces | Jaeger, local only |
+
+```bash
+make observability   # the app, plus Prometheus, Grafana and Jaeger
+make migrate         # in another terminal, the first time
+```
+
+| Tool | Address |
+| --- | --- |
+| Grafana, with the "Aktenlens" dashboard | http://localhost:3001 |
+| Jaeger | http://localhost:16686 |
+| Prometheus | http://localhost:9090 |
+
+`make observability-stop` stops everything. `docker compose --profile observability down` also removes the containers; a plain `docker compose down` leaves these three behind. Do not add `-v` unless you want to delete all local data, the database included.
+
+The pictures below come from a local run with the fake AI, so its calls take almost no time.
+
+**Metrics:** requests, errors and latency per route, the job queue, job attempts and dead jobs.
+
+![Grafana dashboard with request rate, latency, queue, job attempts and memory](docs/images/dashboard.jpg)
+
+**One upload, one trace:** the API request, then the three jobs in the worker, with their database queries, the PDF extraction and the AI calls.
+
+![Jaeger trace of an upload, from the API request to the embedding job](docs/images/trace.jpg)
+
+How it works:
+
+- **Logs.** Every line written while serving a request carries the same `request_id`, also returned in the `X-Request-ID` header. Each request logs its method, route, status, size, duration and, when signed in, tenant and user ids.
+- **Metrics.** `GET /metrics` is served on a separate port (`METRICS_ADDR`), never on the public one. Labels hold no tenant or document ids.
+- **Traces.** The job queue is a table, so the W3C `traceparent` travels in a column of the job, and the worker continues the trace of the request.
+- **Privacy.** The application puts no document text, questions, answers, SQL, query strings, e-mail addresses or IP addresses into its logs, metric labels or spans.
+
 ## Settings
 
 The programs read these environment variables ([`.env.example`](.env.example) explains each one). The keys are secrets: keep them out of Git.
@@ -171,6 +212,9 @@ The programs read these environment variables ([`.env.example`](.env.example) ex
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `PORT` | Port to listen on (default `8080`) |
+| `LOG_FORMAT`, `LOG_LEVEL` | `json` (default) or `text`; `debug`, `info` (default), `warn` or `error` |
+| `METRICS_ADDR` | Address of `GET /metrics`, such as `127.0.0.1:9090`. Empty (default) turns metrics off |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP collector, such as `http://127.0.0.1:4318`. Empty (default) turns tracing off |
 | `COOKIE_SECURE` | `false` only for plain HTTP in development (default `true`) |
 | `TRUSTED_ORIGINS` | Other origins allowed to write, for example a front end on another domain |
 | `TRUSTED_PROXY_HOPS` | How many of our reverse proxies sit in front of the API |
@@ -213,6 +257,7 @@ Every pull request runs formatting, `go vet`, tests with the race detector, `gol
 - No e-mail: a member gets an initial password from whoever adds them. Passwords cannot be changed or reset, and members cannot be removed yet.
 - A citation is a whole chunk of text, not the exact sentence, and an answer can be wrong even with a real citation. Check it.
 - Questions have no conversation history.
+- Metrics and traces run only locally. Production has the JSON logs, and no dashboards or alerts.
 
 ## Project layout
 
@@ -221,12 +266,13 @@ api/           OpenAPI contract
 backend/       Go code (Dockerfile, database migrations and queries)
   cmd/           the API and the worker programs
   internal/      auth, member, tenant, document, storage, jobs, worker,
-                 extract, analyze, ask, store (generated SQL code), platform
+                 extract, analyze, ask, store (generated SQL code), platform,
+                 metrics, tracing
 frontend/      Next.js app (TypeScript, Tailwind CSS, TanStack Query)
   public/samples/  fictitious PDF files for visitors
 testdata/      fictitious PDF files used by the tests
 compose.yaml   PostgreSQL, API, worker and front end for local development
-deploy/        smoke test of the front end image
+deploy/        smoke test of the front end image, Prometheus and Grafana settings
 Makefile       shortcuts for the common commands
 .github/       GitHub Actions workflows (CI and deploy)
 ```
