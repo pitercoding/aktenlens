@@ -16,6 +16,7 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/tracing"
 )
 
 // Audit log actions written by the worker. They have no user: the system did
@@ -92,7 +93,9 @@ func (h *ExtractText) run(ctx context.Context, job jobs.Job) error {
 	}
 	defer func() { _ = file.Close() }()
 
-	text, err := h.extractor.Extract(ctx, file)
+	spanCtx, span := tracing.Start(ctx, "pdf extract text")
+	text, err := h.extractor.Extract(spanCtx, file)
+	tracing.End(span, err)
 	if errors.Is(err, extract.ErrUnreadablePDF) || errors.Is(err, extract.ErrInputTooLarge) {
 		// The same file will fail the same way every time.
 		return fmt.Errorf("%w: %w", jobs.ErrPermanent, err)

@@ -36,6 +36,8 @@ type Answer struct {
 type AnswerOutput struct {
 	Answer Answer
 	Usage  Usage
+	// Model is the model that answered.
+	Model string
 }
 
 // Answerer answers a question using only the excerpts. Like Extractor, it is an

@@ -15,6 +15,7 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/tracing"
 )
 
 // ActionAnalyzed is the audit log action written when a document is analyzed.
@@ -124,7 +125,10 @@ func (h *Analyze) run(ctx context.Context, job jobs.Job) error {
 		return fmt.Errorf("reserve a call: %w", err)
 	}
 
-	out, err := h.extractor.Extract(ctx, saved.Content)
+	spanCtx, span := tracing.Start(ctx, "ai extract")
+	out, err := h.extractor.Extract(spanCtx, saved.Content)
+	span.SetAttributes(tracing.ModelUsage(out.Model, out.Usage.InputTokens, out.Usage.OutputTokens)...)
+	tracing.End(span, err)
 	if err != nil {
 		return h.providerError(ctx, reservation, err)
 	}

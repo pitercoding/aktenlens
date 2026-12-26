@@ -84,7 +84,7 @@ func run() error {
 	// Deferred early, so it runs last: the spans of the last requests are sent.
 	defer tracing.Flush(shutdownTracing)
 
-	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
+	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"), platform.WithQueryTracer(tracing.DBTracer{}))
 	if err != nil {
 		return err
 	}
