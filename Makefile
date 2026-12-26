@@ -18,7 +18,7 @@ FRONTEND_DIR := frontend
 BUILD_DIR := bin
 MAIN_PATH := ./cmd/api
 
-.PHONY: all build run worker web web-install dev backend test test-race e2e fmt vet lint clean help db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
+.PHONY: all build run worker web web-install dev backend test test-race e2e fmt vet lint clean help observability observability-stop db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
 
 # Default target when running only 'make'
 all: help
@@ -85,6 +85,13 @@ help: ## Show the available commands
 backend: ## Start PostgreSQL, API and worker, without the frontend (use with "make web")
 	@echo "==> Starting the backend in Docker..."
 	docker compose up --build api worker
+
+observability: ## Start everything, plus Prometheus (:9090) and Grafana (:3001)
+	@echo "==> Starting the stack with observability: http://localhost:3001"
+	docker compose --profile observability up --build
+
+observability-stop: ## Stop everything started by "make observability"
+	docker compose --profile observability stop
 
 db: ## Start PostgreSQL in Docker
 	@echo "==> Starting PostgreSQL..."

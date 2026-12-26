@@ -1,0 +1,14 @@
+# Local development only (docker compose, profile "observability").
+global:
+  # Short, so a test shows up quickly. In production 15s or 30s is usual.
+  scrape_interval: 5s
+
+scrape_configs:
+  # The service names of compose.yaml. The metrics port is not published to
+  # the host: only containers of this network can read it.
+  - job_name: aktenlens-api
+    static_configs:
+      - targets: ["api:9090"]
+  - job_name: aktenlens-worker
+    static_configs:
+      - targets: ["worker:9090"]
