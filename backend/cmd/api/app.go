@@ -13,6 +13,7 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/ask"
 	"github.com/pitercoding/aktenlens/backend/internal/auth"
 	"github.com/pitercoding/aktenlens/backend/internal/document"
+	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 	"github.com/pitercoding/aktenlens/backend/internal/member"
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
@@ -65,6 +66,9 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 	var observers []platform.RequestObserver
 	if cfg.Metrics != nil {
 		observers = append(observers, cfg.Metrics.ObserveRequest)
+		// Registered by the API and not by the worker: the queue must still be
+		// visible when the worker is the thing that stopped.
+		cfg.Metrics.RegisterQueue(jobs.NewQueue(pool).Counts)
 	}
 
 	return platform.RequestID(

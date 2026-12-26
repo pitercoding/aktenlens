@@ -25,6 +25,10 @@ const (
 
 var validKinds = []string{KindExtractText, KindAnalyze, KindEmbed}
 
+// countedStatuses are the statuses that Counts reports: what is waiting, what is
+// being done and what gave up.
+var countedStatuses = []string{"queued", "running", "dead"}
+
 // maxReasonLength is the size limit of jobs.last_error (migration 00005).
 const maxReasonLength = 500
 
@@ -248,6 +252,36 @@ func (q *Queue) ReapStale(ctx context.Context) (int64, error) {
 	}
 
 	return n, nil
+}
+
+// Count is how many jobs of a kind are in a status.
+type Count struct {
+	Kind   string
+	Status string
+	Total  int64
+}
+
+// Counts returns the size of the queue, of every tenant together. Every pair of
+// kind and status is there, with zero when no job is in it.
+func (q *Queue) Counts(ctx context.Context) ([]Count, error) {
+	rows, err := q.q.CountJobsByStatus(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("jobs: count: %w", err)
+	}
+
+	totals := make(map[[2]string]int64, len(rows))
+	for _, row := range rows {
+		totals[[2]string{row.Kind, row.Status}] = row.Total
+	}
+
+	counts := make([]Count, 0, len(validKinds)*len(countedStatuses))
+	for _, kind := range validKinds {
+		for _, status := range countedStatuses {
+			counts = append(counts, Count{Kind: kind, Status: status, Total: totals[[2]string{kind, status}]})
+		}
+	}
+
+	return counts, nil
 }
 
 // cleanReason turns an error into text that the table accepts: valid UTF-8,

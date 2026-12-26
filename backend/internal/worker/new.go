@@ -19,7 +19,7 @@ import (
 //
 // extractor reads PDFs, analyzer asks the AI about the text and embedder makes
 // the vectors of the search, both limited by the budget. All are interfaces, so
-// tests use fakes.
+// tests use fakes. opts customize the pool (for example WithJobObserver).
 func New(
 	cfg Config,
 	db *pgxpool.Pool,
@@ -28,6 +28,7 @@ func New(
 	analyzer analyze.Extractor,
 	embedder analyze.Embedder,
 	budget *analyze.Budget,
+	opts ...PoolOption,
 ) (*Pool, error) {
 	if files == nil {
 		// The handlers read the uploaded files. With no storage every job would
@@ -45,10 +46,13 @@ func New(
 		jobs.KindEmbed:       NewEmbed(db, embedder, budget),
 	}
 
-	return NewPool(jobs.NewQueue(db), handlers,
+	// The options of the caller come last, so they win.
+	opts = append([]PoolOption{
 		WithConcurrency(cfg.Concurrency),
 		WithPollInterval(cfg.PollInterval),
-	)
+	}, opts...)
+
+	return NewPool(jobs.NewQueue(db), handlers, opts...)
 }
 
 // NewPDFExtractor builds the real PDF extractor with the limits of cfg. A missing

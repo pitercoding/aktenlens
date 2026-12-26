@@ -30,4 +30,9 @@ func TestNewHandlerMetrics(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), want) {
 		t.Errorf("missing %q", want)
 	}
+
+	// The queue is in the database: the API reports it even with no worker.
+	if want := `aktenlens_jobs{kind="analyze",status="queued"} 0`; !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("missing %q", want)
+	}
 }

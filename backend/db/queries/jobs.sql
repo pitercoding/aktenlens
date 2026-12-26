@@ -112,3 +112,15 @@ WHERE tenant_id = sqlc.arg(tenant_id)
     AND document_id = sqlc.arg(document_id)
     AND kind = sqlc.arg(kind)
     AND status IN ('succeeded', 'dead');
+
+-- For the metrics. System-wide on purpose (no tenant_id), like ClaimJob: it
+-- returns only totals per kind and status, never whose jobs they are. Finished
+-- jobs are left out: they only pile up.
+-- name: CountJobsByStatus :many
+SELECT kind,
+    status,
+    COUNT(*) AS total
+FROM jobs
+WHERE status IN ('queued', 'running', 'dead')
+GROUP BY kind,
+    status;

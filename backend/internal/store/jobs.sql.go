@@ -86,6 +86,45 @@ func (q *Queries) CompleteJob(ctx context.Context, arg CompleteJobParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const countJobsByStatus = `-- name: CountJobsByStatus :many
+SELECT kind,
+    status,
+    COUNT(*) AS total
+FROM jobs
+WHERE status IN ('queued', 'running', 'dead')
+GROUP BY kind,
+    status
+`
+
+type CountJobsByStatusRow struct {
+	Kind   string
+	Status string
+	Total  int64
+}
+
+// For the metrics. System-wide on purpose (no tenant_id), like ClaimJob: it
+// returns only totals per kind and status, never whose jobs they are. Finished
+// jobs are left out: they only pile up.
+func (q *Queries) CountJobsByStatus(ctx context.Context) ([]CountJobsByStatusRow, error) {
+	rows, err := q.db.Query(ctx, countJobsByStatus)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountJobsByStatusRow{}
+	for rows.Next() {
+		var i CountJobsByStatusRow
+		if err := rows.Scan(&i.Kind, &i.Status, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const enqueueJob = `-- name: EnqueueJob :one
 INSERT INTO jobs (tenant_id, document_id, kind, idempotency_key)
 VALUES (
