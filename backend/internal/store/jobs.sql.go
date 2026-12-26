@@ -27,7 +27,7 @@ WHERE id = (
             created_at
         LIMIT 1 FOR UPDATE SKIP LOCKED
     )
-RETURNING id, tenant_id, document_id, kind, status, attempts, max_attempts, run_after, locked_at, last_error, idempotency_key, created_at, updated_at
+RETURNING id, tenant_id, document_id, kind, status, attempts, max_attempts, run_after, locked_at, last_error, idempotency_key, created_at, updated_at, traceparent
 `
 
 // The one query that does NOT filter by tenant_id, on purpose: a worker serves
@@ -55,6 +55,7 @@ func (q *Queries) ClaimJob(ctx context.Context) (Job, error) {
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Traceparent,
 	)
 	return i, err
 }
@@ -126,14 +127,15 @@ func (q *Queries) CountJobsByStatus(ctx context.Context) ([]CountJobsByStatusRow
 }
 
 const enqueueJob = `-- name: EnqueueJob :one
-INSERT INTO jobs (tenant_id, document_id, kind, idempotency_key)
+INSERT INTO jobs (tenant_id, document_id, kind, idempotency_key, traceparent)
 VALUES (
         $1,
         $2,
         $3,
-        $4
+        $4,
+        $5
     ) ON CONFLICT (idempotency_key) DO NOTHING
-RETURNING id, tenant_id, document_id, kind, status, attempts, max_attempts, run_after, locked_at, last_error, idempotency_key, created_at, updated_at
+RETURNING id, tenant_id, document_id, kind, status, attempts, max_attempts, run_after, locked_at, last_error, idempotency_key, created_at, updated_at, traceparent
 `
 
 type EnqueueJobParams struct {
@@ -141,6 +143,7 @@ type EnqueueJobParams struct {
 	DocumentID     uuid.UUID
 	Kind           string
 	IdempotencyKey string
+	Traceparent    *string
 }
 
 // Idempotent: if the key already exists, nothing is inserted and no row comes
@@ -151,6 +154,7 @@ func (q *Queries) EnqueueJob(ctx context.Context, arg EnqueueJobParams) (Job, er
 		arg.DocumentID,
 		arg.Kind,
 		arg.IdempotencyKey,
+		arg.Traceparent,
 	)
 	var i Job
 	err := row.Scan(
@@ -167,12 +171,13 @@ func (q *Queries) EnqueueJob(ctx context.Context, arg EnqueueJobParams) (Job, er
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Traceparent,
 	)
 	return i, err
 }
 
 const getJob = `-- name: GetJob :one
-SELECT id, tenant_id, document_id, kind, status, attempts, max_attempts, run_after, locked_at, last_error, idempotency_key, created_at, updated_at
+SELECT id, tenant_id, document_id, kind, status, attempts, max_attempts, run_after, locked_at, last_error, idempotency_key, created_at, updated_at, traceparent
 FROM jobs
 WHERE tenant_id = $1
     AND id = $2
@@ -201,6 +206,7 @@ func (q *Queries) GetJob(ctx context.Context, arg GetJobParams) (Job, error) {
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Traceparent,
 	)
 	return i, err
 }
@@ -264,17 +270,19 @@ SET status = 'queued',
     run_after = NOW(),
     locked_at = NULL,
     last_error = NULL,
+    traceparent = $1,
     updated_at = NOW()
-WHERE tenant_id = $1
-    AND document_id = $2
-    AND kind = $3
+WHERE tenant_id = $2
+    AND document_id = $3
+    AND kind = $4
     AND status IN ('succeeded', 'dead')
 `
 
 type RequeueJobParams struct {
-	TenantID   uuid.UUID
-	DocumentID uuid.UUID
-	Kind       string
+	Traceparent *string
+	TenantID    uuid.UUID
+	DocumentID  uuid.UUID
+	Kind        string
 }
 
 // Start a finished job over (reprocess). The row is reused, not copied: a
@@ -283,7 +291,12 @@ type RequeueJobParams struct {
 // can be restarted: a queued or running one is left alone, and 0 rows changed
 // tells the caller so. Tenant-scoped.
 func (q *Queries) RequeueJob(ctx context.Context, arg RequeueJobParams) (int64, error) {
-	result, err := q.db.Exec(ctx, requeueJob, arg.TenantID, arg.DocumentID, arg.Kind)
+	result, err := q.db.Exec(ctx, requeueJob,
+		arg.Traceparent,
+		arg.TenantID,
+		arg.DocumentID,
+		arg.Kind,
+	)
 	if err != nil {
 		return 0, err
 	}

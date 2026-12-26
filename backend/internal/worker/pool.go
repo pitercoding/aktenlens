@@ -8,6 +8,11 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 )
 
@@ -57,6 +62,7 @@ type Pool struct {
 	grace        time.Duration
 	logger       *slog.Logger
 	observe      JobObserver
+	tracer       trace.Tracer
 }
 
 // PoolOption customizes a Pool.
@@ -80,6 +86,16 @@ func WithLogger(l *slog.Logger) PoolOption { return func(p *Pool) { p.logger = l
 // WithJobObserver sets who is told how each job ended (the metrics).
 func WithJobObserver(o JobObserver) PoolOption { return func(p *Pool) { p.observe = o } }
 
+// WithTracer records each job as a span, child of the one that queued it. nil
+// leaves tracing off.
+func WithTracer(provider trace.TracerProvider) PoolOption {
+	return func(p *Pool) {
+		if provider != nil {
+			p.tracer = provider.Tracer("github.com/pitercoding/aktenlens/backend")
+		}
+	}
+}
+
 // NewPool checks the settings and builds the pool. handlers maps a job kind to
 // the Handler that does it.
 func NewPool(queue *jobs.Queue, handlers map[string]Handler, opts ...PoolOption) (*Pool, error) {
@@ -91,6 +107,7 @@ func NewPool(queue *jobs.Queue, handlers map[string]Handler, opts ...PoolOption)
 		grace:        defaultGrace,
 		logger:       slog.Default(),
 		observe:      func(string, string, time.Duration) {},
+		tracer:       noop.NewTracerProvider().Tracer(""),
 		handlers:     make(map[string]Handler, len(handlers)),
 	}
 	for _, opt := range opts {
@@ -194,6 +211,18 @@ func (p *Pool) work(ctx, workCtx context.Context) {
 
 // process runs one job and reports the result to the queue.
 func (p *Pool) process(ctx context.Context, job jobs.Job) {
+	// Continue the trace of whoever queued the job. From here on, ctx carries
+	// the span: the logs get its trace_id and the next job inherits it.
+	ctx, span := p.tracer.Start(jobs.ContextWithTraceParent(ctx, job.TraceParent), "job "+job.Kind,
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			attribute.String("job.id", job.ID.String()),
+			attribute.String("job.kind", job.Kind),
+			attribute.Int("job.attempt", job.Attempt),
+		),
+	)
+	defer span.End()
+
 	log := p.logger.With(
 		"job_id", job.ID,
 		"kind", job.Kind,
@@ -222,6 +251,12 @@ func (p *Pool) process(ctx context.Context, job jobs.Job) {
 		result = ResultRetried
 	}
 	p.observe(job.Kind, result, time.Since(started))
+
+	// Only the fact of the failure: the message could carry data of a document.
+	span.SetAttributes(attribute.String("job.result", result))
+	if err != nil {
+		span.SetStatus(codes.Error, "")
+	}
 
 	if err == nil {
 		if err := p.queue.Complete(ctx, job); err != nil {

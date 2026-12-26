@@ -83,6 +83,8 @@ services:
       LOG_FORMAT: ${LOG_FORMAT:-}
       LOG_LEVEL: ${LOG_LEVEL:-}
       METRICS_ADDR: ":9090"
+      # As in the api service.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${COMPOSE_OTLP_ENDPOINT:-}
       WORKER_CONCURRENCY: "2"
       WORKER_POLL_INTERVAL: 2s
       # Cap of the memory of one pdftotext run, in MiB (8x what a 10 MiB PDF needs).

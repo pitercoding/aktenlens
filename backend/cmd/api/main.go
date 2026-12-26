@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -83,7 +82,7 @@ func run() error {
 	}
 	cfg.Tracer = tracer
 	// Deferred early, so it runs last: the spans of the last requests are sent.
-	defer flushTraces(shutdownTracing)
+	defer tracing.Flush(shutdownTracing)
 
 	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
@@ -109,7 +108,8 @@ func run() error {
 	// Otherwise cmd/worker runs it, as a separate program.
 	var jobPool *worker.Pool
 	if workerCfg.Embedded {
-		if jobPool, err = newEmbeddedWorker(workerCfg, cfg.LLM, pool, st, worker.WithJobObserver(cfg.Metrics.ObserveJob)); err != nil {
+		if jobPool, err = newEmbeddedWorker(workerCfg, cfg.LLM, pool, st,
+			worker.WithJobObserver(cfg.Metrics.ObserveJob), worker.WithTracer(cfg.Tracer)); err != nil {
 			return err
 		}
 		// Only the name of the provider: never the whole config (it has the key).
@@ -142,18 +142,6 @@ func run() error {
 	slog.Info("Aktenlens API listening", "version", version, "address", ln.Addr().String())
 
 	return serve(ctx, srv, ln, jobPool)
-}
-
-// flushTraces sends the spans still in memory. It has its own context, because
-// the one of the program has already ended, and a limit, because the platform
-// does not wait forever.
-func flushTraces(shutdown func(context.Context) error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := shutdown(ctx); err != nil {
-		slog.WarnContext(ctx, "tracing: could not send the last spans", "error", err)
-	}
 }
 
 // newEmbeddedWorker builds the worker that runs inside the API. Everything that

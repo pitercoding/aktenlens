@@ -739,23 +739,17 @@ func resetFailed(ctx context.Context, q *store.Queries, in ReprocessInput, kind 
 // queue, or from before the analysis). A job that is already queued or running
 // is ErrInProgress.
 func requeueJob(ctx context.Context, q *store.Queries, in ReprocessInput, kind string) error {
-	restarted, err := q.RequeueJob(ctx, store.RequeueJobParams{
-		TenantID:   in.TenantID,
-		DocumentID: in.ID,
-		Kind:       kind,
-	})
+	job := jobs.EnqueueInput{TenantID: in.TenantID, DocumentID: in.ID, Kind: kind}
+
+	restarted, err := jobs.Requeue(ctx, q, job)
 	if err != nil {
-		return fmt.Errorf("document: reprocess: requeue: %w", err)
+		return fmt.Errorf("document: reprocess: %w", err)
 	}
-	if restarted > 0 {
+	if restarted {
 		return nil
 	}
 
-	created, err := jobs.Enqueue(ctx, q, jobs.EnqueueInput{
-		TenantID:   in.TenantID,
-		DocumentID: in.ID,
-		Kind:       kind,
-	})
+	created, err := jobs.Enqueue(ctx, q, job)
 	if err != nil {
 		return fmt.Errorf("document: reprocess: %w", err)
 	}

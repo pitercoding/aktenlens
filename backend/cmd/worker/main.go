@@ -14,6 +14,7 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/metrics"
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
+	"github.com/pitercoding/aktenlens/backend/internal/tracing"
 	"github.com/pitercoding/aktenlens/backend/internal/worker"
 )
 
@@ -65,6 +66,17 @@ func run() error {
 		return err
 	}
 
+	endpoint, err := tracing.LoadEndpoint(os.Getenv)
+	if err != nil {
+		return err
+	}
+	tracer, shutdownTracing, err := tracing.Setup(ctx, endpoint, "aktenlens-worker", version)
+	if err != nil {
+		return err
+	}
+	// Deferred early, so it runs last: the spans of the last jobs are sent.
+	defer tracing.Flush(shutdownTracing)
+
 	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -95,7 +107,7 @@ func run() error {
 
 	m := metrics.New()
 	p, err := worker.New(cfg, pool, files, extractor, analyzer, embedder, budget,
-		worker.WithJobObserver(m.ObserveJob))
+		worker.WithJobObserver(m.ObserveJob), worker.WithTracer(tracer))
 	if err != nil {
 		return err
 	}
