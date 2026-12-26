@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -221,7 +221,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 
 		return
 	case err != nil:
-		log.Printf("document: get failed: %v", err)
+		slog.Error("document: get failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 
 		return
@@ -266,7 +266,7 @@ func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrDownloadUnsupported):
 		platform.WriteProblem(w, http.StatusNotImplemented, "downloads are not available on this server")
 	default:
-		log.Printf("document: download link failed: %v", err)
+		slog.Error("document: download link failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 	}
 }
@@ -306,7 +306,7 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrForbidden):
 		platform.WriteProblem(w, http.StatusForbidden, "you do not have permission to do this")
 	default:
-		log.Printf("document: delete failed: %v", err)
+		slog.Error("document: delete failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 	}
 }
@@ -351,7 +351,7 @@ func (h *Handler) handleReprocess(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrNotReprocessable):
 		platform.WriteProblem(w, http.StatusConflict, "the document cannot be reprocessed in its current status")
 	default:
-		log.Printf("document: reprocess failed: %v", err)
+		slog.Error("document: reprocess failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 	}
 }
@@ -410,7 +410,7 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		log.Printf("document: list failed: %v", err)
+		slog.Error("document: list failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 
 		return
@@ -502,10 +502,10 @@ func extendDeadlines(w http.ResponseWriter) {
 
 	// ErrNotSupported happens with test recorders. A real server supports it.
 	if err := rc.SetReadDeadline(time.Now().Add(uploadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		log.Printf("document: could not extend the read deadline: %v", err)
+		slog.Warn("document: could not extend the read deadline", "error", err)
 	}
 	if err := rc.SetWriteDeadline(time.Now().Add(uploadTimeout + 30*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		log.Printf("document: could not extend the write deadline: %v", err)
+		slog.Warn("document: could not extend the write deadline", "error", err)
 	}
 }
 
@@ -561,7 +561,7 @@ func writeUploadError(w http.ResponseWriter, err error) {
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		platform.WriteProblem(w, http.StatusBadRequest, "the upload was cut off")
 	default:
-		log.Printf("document: upload failed: %v", err)
+		slog.Error("document: upload failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 	}
 }

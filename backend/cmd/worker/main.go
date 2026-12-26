@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -21,10 +21,11 @@ import (
 var version = "dev"
 
 func main() {
-	// log.Fatal calls os.Exit, which skips deferred calls. Keeping the work in
-	// run() lets the deferred cleanups execute before the process ends.
+	// os.Exit skips deferred calls. Keeping the work in run() lets the deferred
+	// cleanups execute before the process ends.
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("the worker stopped with an error", "error", err)
+		os.Exit(1)
 	}
 }
 
@@ -33,6 +34,14 @@ func run() error {
 	// service (SIGTERM). The pool then finishes the running jobs and returns.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// The logger comes before everything else, so every other line, including a
+	// wrong setting, is written in the chosen format.
+	logCfg, err := platform.LoadLogConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(platform.NewLogger(os.Stderr, logCfg))
 
 	// Settings first: a wrong value stops the worker before it touches the database.
 	cfg, err := worker.LoadConfig(os.Getenv)
@@ -84,11 +93,11 @@ func run() error {
 	}
 
 	// Only the name of the provider: never the whole config (it has the key).
-	log.Printf("Aktenlens worker %s started with %d workers, AI provider %q", version, cfg.Concurrency, llmCfg.Provider)
+	slog.Info("Aktenlens worker started", "version", version, "workers", cfg.Concurrency, "ai_provider", llmCfg.Provider)
 
 	p.Run(ctx)
 
-	log.Print("Aktenlens worker stopped")
+	slog.Info("Aktenlens worker stopped")
 
 	return nil
 }

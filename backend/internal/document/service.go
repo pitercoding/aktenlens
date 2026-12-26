@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -570,9 +570,9 @@ func (s *Service) removeOrphan(ctx context.Context, key string) {
 	defer cancel()
 
 	if err := s.storage.Delete(ctx, key); err != nil {
-		// The key is two random ids from our own database, and %q quotes it
-		// anyway, so it is safe to log.
-		log.Printf("document: could not remove the orphan file %q: %v", key, err) //nolint:gosec // G706: see above
+		// The key is two random ids from our own database, so it is safe to log.
+		// The file has to be removed by hand, so the key must be there.
+		slog.Error("document: could not remove the orphan file", "key", key, "error", err)
 	}
 }
 
