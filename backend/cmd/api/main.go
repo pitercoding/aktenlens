@@ -14,6 +14,7 @@ import (
 
 	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/extract"
+	"github.com/pitercoding/aktenlens/backend/internal/metrics"
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/worker"
@@ -64,6 +65,12 @@ func run() error {
 		return err
 	}
 
+	metricsAddr, err := metrics.LoadAddr(os.Getenv)
+	if err != nil {
+		return err
+	}
+	cfg.Metrics = metrics.New()
+
 	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -99,6 +106,16 @@ func run() error {
 	addr, err := platform.ListenAddr(os.Getenv("PORT"))
 	if err != nil {
 		return err
+	}
+
+	// The metrics have a port of their own, which is never published.
+	metricsListener, stopMetrics, err := cfg.Metrics.Start(metricsAddr)
+	if err != nil {
+		return err
+	}
+	defer stopMetrics()
+	if metricsListener != nil {
+		slog.Info("serving metrics", "address", metricsListener.String())
 	}
 
 	srv := platform.NewServer(addr, handler)

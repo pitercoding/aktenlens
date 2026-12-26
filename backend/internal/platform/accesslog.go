@@ -43,12 +43,17 @@ func (r *responseRecorder) Write(body []byte) (int, error) {
 // change the deadlines.
 func (r *responseRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
+// RequestObserver is told about every answered request. route is the pattern of
+// the router, or "unmatched".
+type RequestObserver func(method, route string, status int, duration time.Duration)
+
 // AccessLog writes one line when each request ends. It must run inside
 // RequestID, which gives the line its request_id, tenant_id and user_id.
 //
 // The line has the route pattern ("GET /api/v1/documents/{id}"), never the path
-// or the query: a search text is personal data.
-func AccessLog(logger *slog.Logger, next http.Handler) http.Handler {
+// or the query: a search text is personal data. The observers get the same
+// numbers, so that the metrics do not measure a second time.
+func AccessLog(logger *slog.Logger, next http.Handler, observers ...RequestObserver) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		rec := newResponseRecorder(w)
@@ -61,12 +66,18 @@ func AccessLog(logger *slog.Logger, next http.Handler) http.Handler {
 				route = "unmatched"
 			}
 
+			duration := time.Since(started)
+
+			for _, observe := range observers {
+				observe(r.Method, route, rec.status, duration)
+			}
+
 			logger.LogAttrs(r.Context(), accessLevel(route, rec.status), "http request",
 				slog.String("method", r.Method),
 				slog.String("route", route),
 				slog.Int("status", rec.status),
 				slog.Int("bytes", rec.bytes),
-				slog.Float64("duration_ms", float64(time.Since(started).Microseconds())/1000),
+				slog.Float64("duration_ms", float64(duration.Microseconds())/1000),
 			)
 		}()
 

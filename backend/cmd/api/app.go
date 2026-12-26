@@ -62,9 +62,15 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 	// are outside the CSRF protection, so rejected requests are logged too.
 	logger := slog.Default()
 
+	var observers []platform.RequestObserver
+	if cfg.Metrics != nil {
+		observers = append(observers, cfg.Metrics.ObserveRequest)
+	}
+
 	return platform.RequestID(
 		platform.AccessLog(logger,
-			platform.Recover(logger, protect(mux)))), nil
+			platform.Recover(logger, protect(mux)),
+			observers...)), nil
 }
 
 // newAskService builds the parts that answer questions. A setting that cannot
