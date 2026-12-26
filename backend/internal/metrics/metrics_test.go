@@ -1,6 +1,7 @@
 package metrics_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,9 +36,9 @@ func requireLine(t *testing.T, text, line string) {
 func TestObserveRequest(t *testing.T) {
 	m := metrics.New()
 
-	m.ObserveRequest("GET", "GET /x/{id}", 200, 20*time.Millisecond)
-	m.ObserveRequest("GET", "GET /x/{id}", 200, 40*time.Second)
-	m.ObserveRequest("GET", "GET /x/{id}", 404, time.Millisecond)
+	m.ObserveRequest(context.Background(), "GET", "GET /x/{id}", 200, 20*time.Millisecond)
+	m.ObserveRequest(context.Background(), "GET", "GET /x/{id}", 200, 40*time.Second)
+	m.ObserveRequest(context.Background(), "GET", "GET /x/{id}", 404, time.Millisecond)
 
 	text := scrape(t, m)
 
@@ -54,8 +55,8 @@ func TestObserveRequest(t *testing.T) {
 func TestUnknownMethodsShareOneLabel(t *testing.T) {
 	m := metrics.New()
 
-	m.ObserveRequest("AAAA", "unmatched", 405, time.Millisecond)
-	m.ObserveRequest("BBBB", "unmatched", 405, time.Millisecond)
+	m.ObserveRequest(context.Background(), "AAAA", "unmatched", 405, time.Millisecond)
+	m.ObserveRequest(context.Background(), "BBBB", "unmatched", 405, time.Millisecond)
 
 	text := scrape(t, m)
 

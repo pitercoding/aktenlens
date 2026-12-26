@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/metrics"
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
+	"github.com/pitercoding/aktenlens/backend/internal/tracing"
 	"github.com/pitercoding/aktenlens/backend/internal/worker"
 )
 
@@ -70,6 +72,18 @@ func run() error {
 		return err
 	}
 	cfg.Metrics = metrics.New()
+
+	endpoint, err := tracing.LoadEndpoint(os.Getenv)
+	if err != nil {
+		return err
+	}
+	tracer, shutdownTracing, err := tracing.Setup(ctx, endpoint, "aktenlens-api", version)
+	if err != nil {
+		return err
+	}
+	cfg.Tracer = tracer
+	// Deferred early, so it runs last: the spans of the last requests are sent.
+	defer flushTraces(shutdownTracing)
 
 	pool, err := platform.NewDBPool(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
@@ -128,6 +142,18 @@ func run() error {
 	slog.Info("Aktenlens API listening", "version", version, "address", ln.Addr().String())
 
 	return serve(ctx, srv, ln, jobPool)
+}
+
+// flushTraces sends the spans still in memory. It has its own context, because
+// the one of the program has already ended, and a limit, because the platform
+// does not wait forever.
+func flushTraces(shutdown func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := shutdown(ctx); err != nil {
+		slog.WarnContext(ctx, "tracing: could not send the last spans", "error", err)
+	}
 }
 
 // newEmbeddedWorker builds the worker that runs inside the API. Everything that

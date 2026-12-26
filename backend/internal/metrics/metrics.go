@@ -105,7 +105,7 @@ func New() *Metrics {
 
 // ObserveRequest records one answered request. It has the shape of a
 // platform.RequestObserver. route is the pattern of the router, never the path.
-func (m *Metrics) ObserveRequest(method, route string, status int, duration time.Duration) {
+func (m *Metrics) ObserveRequest(_ context.Context, method, route string, status int, duration time.Duration) {
 	if !slices.Contains(knownMethods, method) {
 		method = "other"
 	}
