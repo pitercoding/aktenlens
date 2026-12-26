@@ -47,7 +47,7 @@ func NewReadyzHandler(db Pinger) http.HandlerFunc {
 		defer cancel()
 
 		if err := db.Ping(ctx); err != nil {
-			slog.Warn("readyz: database ping failed", "error", err)
+			slog.WarnContext(ctx, "readyz: database ping failed", "error", err)
 
 			WriteJSON(w, http.StatusServiceUnavailable, healthResponse{
 				Status: "unavailable",

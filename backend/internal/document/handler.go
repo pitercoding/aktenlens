@@ -158,7 +158,7 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	extendDeadlines(w)
+	extendDeadlines(r.Context(), w)
 
 	// Never read more than the limit, whatever the client sends.
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -186,7 +186,7 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 		Content:  part,
 	})
 	if err != nil {
-		writeUploadError(w, err)
+		writeUploadError(r.Context(), w, err)
 
 		return
 	}
@@ -221,7 +221,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 
 		return
 	case err != nil:
-		slog.Error("document: get failed", "error", err)
+		slog.ErrorContext(r.Context(), "document: get failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 
 		return
@@ -266,7 +266,7 @@ func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrDownloadUnsupported):
 		platform.WriteProblem(w, http.StatusNotImplemented, "downloads are not available on this server")
 	default:
-		slog.Error("document: download link failed", "error", err)
+		slog.ErrorContext(r.Context(), "document: download link failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 	}
 }
@@ -306,7 +306,7 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrForbidden):
 		platform.WriteProblem(w, http.StatusForbidden, "you do not have permission to do this")
 	default:
-		slog.Error("document: delete failed", "error", err)
+		slog.ErrorContext(r.Context(), "document: delete failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 	}
 }
@@ -351,7 +351,7 @@ func (h *Handler) handleReprocess(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrNotReprocessable):
 		platform.WriteProblem(w, http.StatusConflict, "the document cannot be reprocessed in its current status")
 	default:
-		slog.Error("document: reprocess failed", "error", err)
+		slog.ErrorContext(r.Context(), "document: reprocess failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 	}
 }
@@ -410,7 +410,7 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		slog.Error("document: list failed", "error", err)
+		slog.ErrorContext(r.Context(), "document: list failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 
 		return
@@ -497,15 +497,15 @@ func toListResponse(page Page) listResponse {
 // extendDeadlines gives this request more time than the server-wide limits.
 // The write deadline must grow too: it counts from the start of the request,
 // so a slow upload would otherwise leave no time to answer.
-func extendDeadlines(w http.ResponseWriter) {
+func extendDeadlines(ctx context.Context, w http.ResponseWriter) {
 	rc := http.NewResponseController(w)
 
 	// ErrNotSupported happens with test recorders. A real server supports it.
 	if err := rc.SetReadDeadline(time.Now().Add(uploadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("document: could not extend the read deadline", "error", err)
+		slog.WarnContext(ctx, "document: could not extend the read deadline", "error", err)
 	}
 	if err := rc.SetWriteDeadline(time.Now().Add(uploadTimeout + 30*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("document: could not extend the write deadline", "error", err)
+		slog.WarnContext(ctx, "document: could not extend the write deadline", "error", err)
 	}
 }
 
@@ -545,7 +545,7 @@ func writeFormError(w http.ResponseWriter, err error) {
 
 // writeUploadError turns what Upload returned into an HTTP answer. Internal
 // errors are logged and never shown.
-func writeUploadError(w http.ResponseWriter, err error) {
+func writeUploadError(ctx context.Context, w http.ResponseWriter, err error) {
 	var tooBig *http.MaxBytesError
 
 	switch {
@@ -561,7 +561,7 @@ func writeUploadError(w http.ResponseWriter, err error) {
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		platform.WriteProblem(w, http.StatusBadRequest, "the upload was cut off")
 	default:
-		slog.Error("document: upload failed", "error", err)
+		slog.ErrorContext(ctx, "document: upload failed", "error", err)
 		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
 	}
 }

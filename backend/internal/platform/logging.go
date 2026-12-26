@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -56,12 +57,40 @@ func LoadLogConfig(getenv func(string) string) (LogConfig, error) {
 
 // NewLogger builds the logger that writes to w. Both formats escape the values,
 // so data from a user (a file name, an error message) cannot forge a log line.
+//
+// A line written with a request context (slog.ErrorContext and friends) also
+// gets the request_id.
 func NewLogger(w io.Writer, cfg LogConfig) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.Level}
 
+	var handler slog.Handler = slog.NewJSONHandler(w, opts)
 	if cfg.Format == logFormatText {
-		return slog.New(slog.NewTextHandler(w, opts))
+		handler = slog.NewTextHandler(w, opts)
 	}
 
-	return slog.New(slog.NewJSONHandler(w, opts))
+	return slog.New(contextHandler{handler})
+}
+
+// contextHandler adds to each line what the context of the call knows about the
+// request. Everything else is done by the handler it wraps.
+type contextHandler struct{ slog.Handler }
+
+// Handle writes one line.
+func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
+	if id := RequestIDFrom(ctx); id != "" {
+		record.AddAttrs(slog.String("request_id", id))
+	}
+
+	return h.Handler.Handle(ctx, record)
+}
+
+// WithAttrs and WithGroup wrap the result again. Without them, logger.With(...)
+// would return the inner handler and the request_id would be lost.
+func (h contextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return contextHandler{h.Handler.WithAttrs(attrs)}
+}
+
+// WithGroup is like WithAttrs.
+func (h contextHandler) WithGroup(name string) slog.Handler {
+	return contextHandler{h.Handler.WithGroup(name)}
 }

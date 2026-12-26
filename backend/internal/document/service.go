@@ -572,7 +572,7 @@ func (s *Service) removeOrphan(ctx context.Context, key string) {
 	if err := s.storage.Delete(ctx, key); err != nil {
 		// The key is two random ids from our own database, so it is safe to log.
 		// The file has to be removed by hand, so the key must be there.
-		slog.Error("document: could not remove the orphan file", "key", key, "error", err)
+		slog.ErrorContext(ctx, "document: could not remove the orphan file", "key", key, "error", err)
 	}
 }
 

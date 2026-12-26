@@ -82,6 +82,20 @@ func TestNewHandlerFullFlow(t *testing.T) {
 		requireStatus(t, send(h, http.MethodGet, "/readyz", "", "", nil), http.StatusOK)
 	})
 
+	t.Run("every response has a request id, also a rejected one", func(t *testing.T) {
+		ok := send(h, http.MethodGet, "/healthz", "", "", nil)
+		// The CSRF protection refuses this one before it reaches any route.
+		rejected := send(h, http.MethodPost, "/api/v1/auth/login", loginBody, "",
+			map[string]string{"Sec-Fetch-Site": "cross-site"})
+		requireStatus(t, rejected, http.StatusForbidden)
+
+		for _, rec := range []*httptest.ResponseRecorder{ok, rejected} {
+			if rec.Header().Get("X-Request-ID") == "" {
+				t.Error("expected an X-Request-ID header")
+			}
+		}
+	})
+
 	// register -> login -> me -> members -> logout, in order.
 	requireStatus(t, send(h, http.MethodPost, "/api/v1/auth/register", registerBody, "", nil), http.StatusCreated)
 

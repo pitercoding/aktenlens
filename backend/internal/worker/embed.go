@@ -114,7 +114,7 @@ func (h *Embed) record(ctx context.Context, job jobs.Job, usage analyze.Usage) {
 	defer cancel()
 
 	if err := h.budget.RecordEmbedding(bg, job.TenantID, usage); err != nil {
-		slog.Warn("could not count the tokens of the embeddings",
+		slog.WarnContext(ctx, "could not count the tokens of the embeddings",
 			"tenant_id", job.TenantID, "document_id", job.DocumentID, "error", err)
 	}
 }

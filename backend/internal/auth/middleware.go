@@ -50,7 +50,7 @@ func RequireAuth(svc authenticator) func(http.Handler) http.Handler {
 				writeUnauthorized(w)
 
 			case err != nil:
-				writeInternalError(w, "authenticate", err)
+				writeInternalError(r.Context(), w, "authenticate", err)
 
 			default:
 				// Private data: no shared cache may keep this response.
