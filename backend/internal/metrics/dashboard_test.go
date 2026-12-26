@@ -40,7 +40,7 @@ func TestDashboardOnlyUsesMetricsThatExist(t *testing.T) {
 
 	// One observation of each kind, so that every metric shows up in a scrape.
 	m := metrics.New()
-	m.ObserveRequest("GET", "GET /x", 200, time.Millisecond)
+	m.ObserveRequest(context.Background(), "GET", "GET /x", 200, time.Millisecond)
 	m.ObserveJob("embed", "succeeded", time.Second)
 	m.RegisterQueue(func(context.Context) ([]jobs.Count, error) {
 		return []jobs.Count{{Kind: "embed", Status: "queued"}}, nil

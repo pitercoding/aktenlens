@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/pitercoding/aktenlens/backend/internal/analyze"
 	"github.com/pitercoding/aktenlens/backend/internal/metrics"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
@@ -46,6 +48,9 @@ type config struct {
 
 	// Metrics counts the requests. main fills it; nil means nothing is counted.
 	Metrics *metrics.Metrics
+
+	// Tracer records the requests as spans. main fills it; nil means off.
+	Tracer trace.TracerProvider
 }
 
 // loadConfig reads and validates the settings. getenv is os.Getenv in

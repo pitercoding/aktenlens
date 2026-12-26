@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // The two log formats.
@@ -60,6 +62,7 @@ func LoadLogConfig(getenv func(string) string) (LogConfig, error) {
 //
 // A line written with a request context (slog.ErrorContext and friends) also
 // gets the request_id and, after authentication, the tenant_id and user_id.
+// Inside a span it also gets the trace_id, to find the trace of that line.
 func NewLogger(w io.Writer, cfg LogConfig) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.Level}
 
@@ -82,6 +85,10 @@ func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
 	}
 	if tenantID, userID := IdentityFrom(ctx); tenantID != "" {
 		record.AddAttrs(slog.String("tenant_id", tenantID), slog.String("user_id", userID))
+	}
+
+	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
+		record.AddAttrs(slog.String("trace_id", span.TraceID().String()))
 	}
 
 	return h.Handler.Handle(ctx, record)

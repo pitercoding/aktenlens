@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
@@ -44,8 +45,8 @@ func (r *responseRecorder) Write(body []byte) (int, error) {
 func (r *responseRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // RequestObserver is told about every answered request. route is the pattern of
-// the router, or "unmatched".
-type RequestObserver func(method, route string, status int, duration time.Duration)
+// the router, or "unmatched". ctx is the one of the request.
+type RequestObserver func(ctx context.Context, method, route string, status int, duration time.Duration)
 
 // AccessLog writes one line when each request ends. It must run inside
 // RequestID, which gives the line its request_id, tenant_id and user_id.
@@ -69,7 +70,7 @@ func AccessLog(logger *slog.Logger, next http.Handler, observers ...RequestObser
 			duration := time.Since(started)
 
 			for _, observe := range observers {
-				observe(r.Method, route, rec.status, duration)
+				observe(r.Context(), r.Method, route, rec.status, duration)
 			}
 
 			logger.LogAttrs(r.Context(), accessLevel(route, rec.status), "http request",

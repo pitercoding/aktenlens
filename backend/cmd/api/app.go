@@ -18,11 +18,12 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/storage"
 	"github.com/pitercoding/aktenlens/backend/internal/store"
+	"github.com/pitercoding/aktenlens/backend/internal/tracing"
 	"github.com/pitercoding/aktenlens/backend/internal/worker"
 )
 
 // newHandler assembles the whole API: every route, wrapped in the middlewares
-// (request id, access log, panic recovery and CSRF protection). This is the only place that knows all the parts and connects
+// (request id, tracing, access log, panic recovery and CSRF protection). This is the only place that knows all the parts and connects
 // them (the "composition root"). Keeping it out of main() lets a test drive
 // the real, complete API with httptest.
 //
@@ -71,10 +72,20 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 		cfg.Metrics.RegisterQueue(jobs.NewQueue(pool).Counts)
 	}
 
-	return platform.RequestID(
-		platform.AccessLog(logger,
-			platform.Recover(logger, protect(mux)),
-			observers...)), nil
+	if cfg.Tracer != nil {
+		observers = append(observers, tracing.ObserveRequest)
+	}
+
+	handler := platform.AccessLog(logger,
+		platform.Recover(logger, protect(mux)),
+		observers...)
+
+	// Outside the access log, so that its line has the trace_id.
+	if cfg.Tracer != nil {
+		handler = tracing.Middleware(cfg.Tracer, handler)
+	}
+
+	return platform.RequestID(handler), nil
 }
 
 // newAskService builds the parts that answer questions. A setting that cannot
