@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/pitercoding/aktenlens/backend/internal/auth"
+	"github.com/pitercoding/aktenlens/backend/internal/platform"
 	"github.com/pitercoding/aktenlens/backend/internal/tenant"
 )
 
@@ -85,6 +86,22 @@ func TestRequireAuth(t *testing.T) {
 		}
 		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 			t.Fatalf("expected Cache-Control no-store, got %q", cc)
+		}
+	})
+
+	t.Run("the session is recorded for the logs", func(t *testing.T) {
+		var tenantID, userID string
+		next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			tenantID, userID = platform.IdentityFrom(r.Context())
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Cookie", auth.SessionCookieName+"=tok-123")
+		platform.RequestID(auth.RequireAuth(&stubAuthenticator{account: want})(next)).
+			ServeHTTP(httptest.NewRecorder(), req)
+
+		if tenantID != want.TenantID.String() || userID != want.UserID.String() {
+			t.Fatalf("got tenant %q user %q", tenantID, userID)
 		}
 	})
 

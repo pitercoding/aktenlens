@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -19,8 +20,8 @@ import (
 	"github.com/pitercoding/aktenlens/backend/internal/worker"
 )
 
-// newHandler assembles the whole API: every route, wrapped in the CSRF
-// protection and the request id. This is the only place that knows all the parts and connects
+// newHandler assembles the whole API: every route, wrapped in the middlewares
+// (request id, access log, panic recovery and CSRF protection). This is the only place that knows all the parts and connects
 // them (the "composition root"). Keeping it out of main() lets a test drive
 // the real, complete API with httptest.
 //
@@ -56,8 +57,14 @@ func newHandler(cfg config, pool *pgxpool.Pool, st storage.Storage, version stri
 
 	// The protection wraps the whole mux, not each route: a route added later
 	// cannot forget it.
-	// The request id is outside everything, so rejected requests have one too.
-	return platform.RequestID(protect(mux)), nil
+	// From the outside in: the request id is first, so every line has it; the
+	// access log is outside the recovery, so a panic is logged with its 500; both
+	// are outside the CSRF protection, so rejected requests are logged too.
+	logger := slog.Default()
+
+	return platform.RequestID(
+		platform.AccessLog(logger,
+			platform.Recover(logger, protect(mux)))), nil
 }
 
 // newAskService builds the parts that answer questions. A setting that cannot

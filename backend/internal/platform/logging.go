@@ -59,7 +59,7 @@ func LoadLogConfig(getenv func(string) string) (LogConfig, error) {
 // so data from a user (a file name, an error message) cannot forge a log line.
 //
 // A line written with a request context (slog.ErrorContext and friends) also
-// gets the request_id.
+// gets the request_id and, after authentication, the tenant_id and user_id.
 func NewLogger(w io.Writer, cfg LogConfig) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.Level}
 
@@ -79,6 +79,9 @@ type contextHandler struct{ slog.Handler }
 func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
 	if id := RequestIDFrom(ctx); id != "" {
 		record.AddAttrs(slog.String("request_id", id))
+	}
+	if tenantID, userID := IdentityFrom(ctx); tenantID != "" {
+		record.AddAttrs(slog.String("tenant_id", tenantID), slog.String("user_id", userID))
 	}
 
 	return h.Handler.Handle(ctx, record)

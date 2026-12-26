@@ -55,6 +55,7 @@ func RequireAuth(svc authenticator) func(http.Handler) http.Handler {
 			default:
 				// Private data: no shared cache may keep this response.
 				w.Header().Set("Cache-Control", "no-store")
+				platform.SetIdentity(r.Context(), account.TenantID.String(), account.UserID.String())
 
 				ctx := context.WithValue(r.Context(), accountKey{}, account)
 				next.ServeHTTP(w, r.WithContext(ctx))
