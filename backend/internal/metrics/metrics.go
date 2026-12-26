@@ -17,7 +17,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/pitercoding/aktenlens/backend/internal/jobs"
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
+	"github.com/pitercoding/aktenlens/backend/internal/worker"
 )
 
 // namespace starts the name of every metric of this application.
@@ -89,6 +91,14 @@ func New() *Metrics {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
+
+	// Every series of the job counter exists from the start, with zero: a series
+	// born at 1 would hide that first job from rate() and increase().
+	for _, kind := range jobs.Kinds() {
+		for _, result := range []string{worker.ResultSucceeded, worker.ResultRetried, worker.ResultDead} {
+			m.jobs.WithLabelValues(kind, result)
+		}
+	}
 
 	return m
 }

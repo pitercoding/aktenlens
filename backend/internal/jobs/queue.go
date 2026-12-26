@@ -25,6 +25,9 @@ const (
 
 var validKinds = []string{KindExtractText, KindAnalyze, KindEmbed}
 
+// Kinds returns every kind of job.
+func Kinds() []string { return slices.Clone(validKinds) }
+
 // countedStatuses are the statuses that Counts reports: what is waiting, what is
 // being done and what gave up.
 var countedStatuses = []string{"queued", "running", "dead"}

@@ -117,6 +117,50 @@ services:
     depends_on:
       - api
 
+  # The two services below start only with the "observability" profile
+  # (make observability), so "make dev" stays light.
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: [observability]
+    container_name: aktenlens-prometheus
+    restart: unless-stopped
+    volumes:
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - aktenlens-prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    profiles: [observability]
+    container_name: aktenlens-grafana
+    restart: unless-stopped
+    environment:
+      # Local only (bound to 127.0.0.1): no login, and no default admin/admin
+      # account is created. Never expose this service like this.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      # Lets Grafana's own SQLite database read while it writes. Without it a
+      # slow disk gives "database is locked" at startup.
+      GF_DATABASE_WAL: "true"
+    volumes:
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      # Grafana's database. Without a volume it is created again each time the
+      # container is, which takes minutes.
+      - aktenlens-grafana-data:/var/lib/grafana
+    ports:
+      # Port 3000 is the frontend.
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      - prometheus
+
 volumes:
   aktenlens-postgres-data:
   aktenlens-uploads:
+  aktenlens-prometheus-data:
+  aktenlens-grafana-data:
