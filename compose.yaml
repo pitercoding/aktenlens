@@ -40,6 +40,10 @@ services:
       COOKIE_SECURE: "false"
       # Reachable only inside the Compose network (the port is not published).
       METRICS_ADDR: ":9090"
+      # Set by "make observability" to send traces to the jaeger service. Empty
+      # = tracing off, so "make dev" does not try to reach a missing collector.
+      # Not the OTEL_ variable of .env: that one is for running outside Docker.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${COMPOSE_OTLP_ENDPOINT:-}
       # Empty = the defaults (JSON, info).
       LOG_FORMAT: ${LOG_FORMAT:-}
       LOG_LEVEL: ${LOG_LEVEL:-}
@@ -117,8 +121,23 @@ services:
     depends_on:
       - api
 
-  # The two services below start only with the "observability" profile
+  # The services below start only with the "observability" profile
   # (make observability), so "make dev" stays light.
+  jaeger:
+    # Receives the traces and shows them. It keeps them in memory: a restart
+    # forgets everything, which is fine for development.
+    # Not the newest: 2.21 dropped the /api/ routes that the Grafana data
+    # source still uses. Check both before upgrading.
+    image: jaegertracing/jaeger:2.20.0
+    profiles: [observability]
+    container_name: aktenlens-jaeger
+    restart: unless-stopped
+    ports:
+      # The web page.
+      - "127.0.0.1:16686:16686"
+      # OTLP over HTTP, for an API running outside Docker (make run).
+      - "127.0.0.1:4318:4318"
+
   prometheus:
     image: prom/prometheus:v3.17.0
     profiles: [observability]
