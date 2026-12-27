@@ -2,9 +2,7 @@ package auth
 
 import (
 	"crypto/sha256"
-	"math"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/pitercoding/aktenlens/backend/internal/platform"
@@ -91,10 +89,7 @@ func (h *Handler) allow(w http.ResponseWriter, limiter *platform.Limiter, key st
 		return true
 	}
 
-	// Retry-After is in whole seconds. Round up, and never say 0.
-	seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
-	w.Header().Set("Retry-After", strconv.Itoa(seconds))
-	platform.WriteProblem(w, http.StatusTooManyRequests, "too many attempts, try again later")
+	platform.WriteTooManyRequests(w, retryAfter, "too many attempts, try again later")
 
 	return false
 }

@@ -130,11 +130,8 @@ func parsePage(values url.Values) (store.ListMembersByTenantParams, int, map[str
 // the query string, a header or the body, so a client cannot ask for another
 // tenant's data.
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
-	account, ok := auth.AccountFrom(r.Context())
+	account, ok := auth.Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth: fail closed.
-		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
-
 		return
 	}
 
@@ -194,18 +191,13 @@ type addRequest struct {
 // comes only from the session: a tenant_id in the body is rejected as an
 // unknown field.
 func (h *Handler) add(w http.ResponseWriter, r *http.Request) {
-	account, ok := auth.AccountFrom(r.Context())
+	account, ok := auth.Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth: fail closed.
-		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
-
 		return
 	}
 
 	if allowed, retryAfter := h.limiter.Allow(account.UserID.String()); !allowed {
-		// Whole seconds, rounded up, never 0.
-		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter/time.Second)+1))
-		platform.WriteProblem(w, http.StatusTooManyRequests, "too many attempts, try again later")
+		platform.WriteTooManyRequests(w, retryAfter, "too many attempts, try again later")
 
 		return
 	}
@@ -242,9 +234,8 @@ func (h *Handler) add(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeInternalError logs the real error and tells the client nothing about it.
-// auth has the same helper; when a third package needs it, it moves to platform.
 func writeInternalError(ctx context.Context, w http.ResponseWriter, action string, err error) {
 	slog.ErrorContext(ctx, "member: request failed", "action", action, "error", err)
 
-	platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+	platform.WriteInternalError(w)
 }

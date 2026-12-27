@@ -43,7 +43,7 @@ live, and where everything is wired together.
 - Dependencies only point one way: `cmd/api` to `member` and `auth`, then to
   `tenant`, `store` and `platform`.
 - Phase 2 adds `document` and `storage` on the same pattern.
-- The internal error helper is repeated in the feature packages. It is a
-  candidate to move to `platform`.
+- Error answers that several features give (`401`, `429`, `500`) are helpers
+  in `platform`.
 - The `auth` package is growing (about ten files). If it gets too big, split
   the HTTP files from the rules, not before.

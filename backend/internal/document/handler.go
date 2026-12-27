@@ -156,19 +156,14 @@ func toResponse(d Document) documentResponse {
 // handleUpload receives one PDF in a multipart form (field "file") and answers
 // 202 Accepted: the document is saved, and later phases process it.
 func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
-	account, ok := auth.AccountFrom(r.Context())
+	account, ok := auth.Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth: fail closed.
-		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
-
 		return
 	}
 
 	// Checked before the body is read, which is cheaper.
 	if allowed, retryAfter := h.uploads.Allow(account.UserID.String()); !allowed {
-		// Whole seconds, rounded up, never 0.
-		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter/time.Second)+1))
-		platform.WriteProblem(w, http.StatusTooManyRequests, "too many uploads, try again in a moment")
+		platform.WriteTooManyRequests(w, retryAfter, "too many uploads, try again in a moment")
 
 		return
 	}
@@ -213,11 +208,8 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 // 404: a document that does not exist, one that belongs to another tenant and
 // an id that is not even a UUID look identical from outside.
 func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
-	account, ok := auth.AccountFrom(r.Context())
+	account, ok := auth.Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth: fail closed.
-		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
-
 		return
 	}
 
@@ -237,7 +229,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		slog.ErrorContext(r.Context(), "document: get failed", "error", err)
-		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+		platform.WriteInternalError(w)
 
 		return
 	}
@@ -255,11 +247,8 @@ type downloadResponse struct {
 // handleDownload answers with a short-lived link to the file. As in handleGet,
 // a document of another tenant, an unknown id and a bad id are the same 404.
 func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
-	account, ok := auth.AccountFrom(r.Context())
+	account, ok := auth.Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth: fail closed.
-		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
-
 		return
 	}
 
@@ -282,7 +271,7 @@ func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		platform.WriteProblem(w, http.StatusNotImplemented, "downloads are not available on this server")
 	default:
 		slog.ErrorContext(r.Context(), "document: download link failed", "error", err)
-		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+		platform.WriteInternalError(w)
 	}
 }
 
@@ -290,11 +279,8 @@ func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
 // a document of another tenant, an unknown id and a bad id are all the same 404.
 // Only a document of the caller's own tenant can answer 403.
 func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
-	account, ok := auth.AccountFrom(r.Context())
+	account, ok := auth.Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth: fail closed.
-		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
-
 		return
 	}
 
@@ -322,7 +308,7 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		platform.WriteProblem(w, http.StatusForbidden, "you do not have permission to do this")
 	default:
 		slog.ErrorContext(r.Context(), "document: delete failed", "error", err)
-		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+		platform.WriteInternalError(w)
 	}
 }
 
@@ -331,11 +317,8 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 // handleGet, a document of another tenant, an unknown id and a bad id are all
 // the same 404; only a document of the caller's own tenant can answer 403 or 409.
 func (h *Handler) handleReprocess(w http.ResponseWriter, r *http.Request) {
-	account, ok := auth.AccountFrom(r.Context())
+	account, ok := auth.Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth: fail closed.
-		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
-
 		return
 	}
 
@@ -367,7 +350,7 @@ func (h *Handler) handleReprocess(w http.ResponseWriter, r *http.Request) {
 		platform.WriteProblem(w, http.StatusConflict, "the document cannot be reprocessed in its current status")
 	default:
 		slog.ErrorContext(r.Context(), "document: reprocess failed", "error", err)
-		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+		platform.WriteInternalError(w)
 	}
 }
 
@@ -397,11 +380,8 @@ var listErrors = []struct {
 // handleList shows one page of the caller's documents, newest first. The query
 // string is untrusted input: every wrong parameter answers 422 with its name.
 func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
-	account, ok := auth.AccountFrom(r.Context())
+	account, ok := auth.Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth: fail closed.
-		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
-
 		return
 	}
 
@@ -426,7 +406,7 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 		}
 
 		slog.ErrorContext(r.Context(), "document: list failed", "error", err)
-		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+		platform.WriteInternalError(w)
 
 		return
 	}
@@ -580,6 +560,6 @@ func writeUploadError(ctx context.Context, w http.ResponseWriter, err error) {
 		platform.WriteProblem(w, http.StatusBadRequest, "the upload was cut off")
 	default:
 		slog.ErrorContext(ctx, "document: upload failed", "error", err)
-		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+		platform.WriteInternalError(w)
 	}
 }
