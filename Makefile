@@ -18,7 +18,7 @@ FRONTEND_DIR := frontend
 BUILD_DIR := bin
 MAIN_PATH := ./cmd/api
 
-.PHONY: all build run worker web web-install dev backend test test-race e2e fmt vet lint clean help observability observability-stop db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
+.PHONY: all build run worker web web-install dev backend test test-race e2e fmt vet lint clean help observability observability-stop backup restore-test backup-test db db-stop db-logs db-psql db-reset migrate migrate-down migrate-status sqlc
 
 # Default target when running only 'make'
 all: help
@@ -108,6 +108,16 @@ db-logs: ## Follow the PostgreSQL logs (Ctrl+C to leave)
 # need to read .env. If the terminal complains about a TTY, try "winpty make db-psql".
 db-psql: ## Open psql inside the container
 	docker compose exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
+
+# The URL comes from the environment only, never from .env or the command line.
+backup: ## Dump the database in BACKUP_DATABASE_URL to backups/
+	bash deploy/backup.sh
+
+restore-test: ## Restore a dump into a throwaway database: make restore-test FILE=backups/x.dump
+	bash deploy/restore-test.sh "$(FILE)"
+
+backup-test: ## Test the backup scripts (needs Docker)
+	bash deploy/backup-test.sh
 
 db-reset: ## DELETE all database data and start a fresh database
 	@echo "==> Deleting the database data and recreating it..."
