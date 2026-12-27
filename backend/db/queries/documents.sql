@@ -21,6 +21,13 @@ VALUES (
     )
 RETURNING *;
 
+-- Tenant-scoped. How many documents the tenant keeps, for the upload limit. The
+-- caller locks the tenant first (LockTenant), so the number stays true.
+-- name: CountDocuments :one
+SELECT count(*)
+FROM documents
+WHERE tenant_id = sqlc.arg(tenant_id);
+
 -- Tenant-scoped: a document of another tenant is simply "not found".
 -- name: GetDocument :one
 SELECT *

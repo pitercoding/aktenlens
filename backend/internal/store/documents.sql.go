@@ -12,6 +12,21 @@ import (
 	"github.com/google/uuid"
 )
 
+const countDocuments = `-- name: CountDocuments :one
+SELECT count(*)
+FROM documents
+WHERE tenant_id = $1
+`
+
+// Tenant-scoped. How many documents the tenant keeps, for the upload limit. The
+// caller locks the tenant first (LockTenant), so the number stays true.
+func (q *Queries) CountDocuments(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countDocuments, tenantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createDocument = `-- name: CreateDocument :one
 INSERT INTO documents (
         id,

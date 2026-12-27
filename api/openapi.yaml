@@ -403,6 +403,9 @@ paths:
         bytes). The same file (same content) cannot be uploaded twice in one
         tenant. The tenant and the uploader come from the session.
 
+        A tenant keeps at most 50 documents (delete one to make room), and each
+        user may send 10 uploads per minute.
+
         The answer is `202 Accepted`: the file is stored and a background job
         was queued in the same step, so `status` starts as `uploaded`. Poll
         `getDocument` to follow it: it goes through `text_extracted` and
@@ -450,16 +453,28 @@ paths:
         "403":
           $ref: "#/components/responses/CrossOriginBlocked"
         "409":
-          description: The same file (same content) was already uploaded in this tenant.
+          description: |
+            The same file (same content) was already uploaded in this tenant, or
+            the tenant already keeps the most documents allowed.
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-              example:
-                type: about:blank
-                title: Conflict
-                status: 409
-                detail: this file was already uploaded
+              examples:
+                duplicate:
+                  summary: Same file
+                  value:
+                    type: about:blank
+                    title: Conflict
+                    status: 409
+                    detail: this file was already uploaded
+                tenantFull:
+                  summary: Document limit reached
+                  value:
+                    type: about:blank
+                    title: Conflict
+                    status: 409
+                    detail: a company can keep at most 50 documents, delete one first
         "413":
           description: The file is larger than 10 MiB (or the whole request is too large).
           content:
@@ -495,6 +510,8 @@ paths:
                 detail: one or more fields are invalid
                 errors:
                   file: must not be empty
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
 
