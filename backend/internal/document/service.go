@@ -51,6 +51,14 @@ const (
 	MaxQueryLength  = 100
 )
 
+// MaxDocuments is how many documents one tenant may keep. Sign-up is open, so
+// without a cap one account could fill the storage and the database, which the
+// daily AI budget does not prevent.
+const MaxDocuments = 50
+
+// ErrDocumentLimit means the tenant already keeps the most documents allowed.
+var ErrDocumentLimit = errors.New("document: document limit reached")
+
 // Errors for a List request that breaks the rules. The handler turns them into
 // messages about the field.
 var (
@@ -144,9 +152,10 @@ type Detail struct {
 
 // Service holds the document use cases.
 type Service struct {
-	pool    *pgxpool.Pool
-	storage storage.Storage
-	tempDir string
+	pool         *pgxpool.Pool
+	storage      storage.Storage
+	tempDir      string
+	maxDocuments int64
 }
 
 // Option customizes a Service.
@@ -158,8 +167,14 @@ func WithTempDir(dir string) Option {
 	return func(s *Service) { s.tempDir = dir }
 }
 
+// WithMaxDocuments replaces MaxDocuments. Tests use it to reach the limit with
+// a few files.
+func WithMaxDocuments(n int) Option {
+	return func(s *Service) { s.maxDocuments = int64(n) }
+}
+
 func NewService(pool *pgxpool.Pool, st storage.Storage, opts ...Option) *Service {
-	s := &Service{pool: pool, storage: st}
+	s := &Service{pool: pool, storage: st, maxDocuments: MaxDocuments}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -527,6 +542,19 @@ func (s *Service) save(ctx context.Context, params store.CreateDocumentParams) (
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	q := store.New(tx)
+
+	// Lock first, count after: otherwise two uploads could both see room for
+	// one more document.
+	if _, err := q.LockTenant(ctx, params.TenantID); err != nil {
+		return store.Document{}, fmt.Errorf("lock tenant: %w", err)
+	}
+	kept, err := q.CountDocuments(ctx, params.TenantID)
+	if err != nil {
+		return store.Document{}, fmt.Errorf("count documents: %w", err)
+	}
+	if kept >= s.maxDocuments {
+		return store.Document{}, ErrDocumentLimit
+	}
 
 	row, err := q.CreateDocument(ctx, params)
 	if err != nil {

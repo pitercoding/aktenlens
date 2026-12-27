@@ -8,10 +8,12 @@ import { Spinner } from "@/components/ui/spinner";
 import { ApiError } from "@/lib/api/client";
 import { uploadDocument } from "@/lib/api/documents";
 import { checkFile, NOT_PDF, TOO_LARGE } from "@/lib/documents/check-file";
+import { sentence } from "@/lib/format";
 
 function uploadErrorMessage(error: Error): string {
   if (!(error instanceof ApiError)) return "Something went wrong. Try again.";
-  if (error.status === 409) return "This file was already uploaded.";
+  // Two reasons (same file, or too many documents): the API says which one.
+  if (error.status === 409 || error.status === 429) return sentence(error.message);
   if (error.status === 413) return TOO_LARGE;
   if (error.status === 415) return NOT_PDF;
 

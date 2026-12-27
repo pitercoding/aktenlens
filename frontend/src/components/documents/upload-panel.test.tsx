@@ -7,14 +7,14 @@ import { UploadPanel } from "./upload-panel";
 
 const pdf = (name = "contract.pdf") => new File(["%PDF-1.4"], name, { type: "application/pdf" });
 
-function uploadAnswers(status: number) {
+function uploadAnswers(status: number, detail?: string) {
   const calls: string[] = [];
   server.use(
     http.post("*/api/v1/documents", ({ request }) => {
       calls.push(request.headers.get("Content-Type") ?? "");
 
       return HttpResponse.json(
-        { status },
+        { status, detail },
         { status, headers: status >= 400 ? { "Content-Type": "application/problem+json" } : {} },
       );
     }),
@@ -62,7 +62,19 @@ describe("UploadPanel", () => {
   });
 
   it.each([
-    [409, "This file was already uploaded."],
+    [409, "this file was already uploaded", "This file was already uploaded."],
+    [409, "a company can keep at most 50 documents, delete one first", "A company can keep at most 50 documents, delete one first."],
+    [429, "too many uploads, try again in a moment", "Too many uploads, try again in a moment."],
+  ])("shows what the API says on a %i answer", async (status, detail, message) => {
+    uploadAnswers(status, detail);
+    renderWithQuery(<UploadPanel />);
+
+    choose(pdf());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  });
+
+  it.each([
     [413, "The file is larger than 10 MB."],
     [415, "Only PDF files are accepted."],
   ])("explains a %i answer", async (status, message) => {

@@ -38,6 +38,11 @@ const (
 	fileField = "file"
 )
 
+// UploadsPerMinute is how many files one user may send in a minute. The tenant
+// cap (MaxDocuments) protects the storage; this one stops a loop that uploads
+// and deletes. Every attempt counts.
+const UploadsPerMinute = 10
+
 var errTooManyParts = errors.New("document: too many form fields")
 
 // documentService is the part of Service the handler needs.
@@ -57,12 +62,13 @@ type authenticator interface {
 
 // Handler serves the document endpoints.
 type Handler struct {
-	authn authenticator
-	docs  documentService
+	authn   authenticator
+	docs    documentService
+	uploads *platform.Limiter
 }
 
 func NewHandler(authn authenticator, docs documentService) *Handler {
-	return &Handler{authn: authn, docs: docs}
+	return &Handler{authn: authn, docs: docs, uploads: platform.NewLimiter(UploadsPerMinute, time.Minute)}
 }
 
 // RegisterRoutes attaches the document routes to mux. Every route needs a
@@ -154,6 +160,15 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		// Cannot happen behind RequireAuth: fail closed.
 		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
+
+		return
+	}
+
+	// Checked before the body is read, which is cheaper.
+	if allowed, retryAfter := h.uploads.Allow(account.UserID.String()); !allowed {
+		// Whole seconds, rounded up, never 0.
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter/time.Second)+1))
+		platform.WriteProblem(w, http.StatusTooManyRequests, "too many uploads, try again in a moment")
 
 		return
 	}
@@ -551,6 +566,9 @@ func writeUploadError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrDuplicate):
 		platform.WriteProblem(w, http.StatusConflict, "this file was already uploaded")
+	case errors.Is(err, ErrDocumentLimit):
+		platform.WriteProblem(w, http.StatusConflict,
+			fmt.Sprintf("a company can keep at most %d documents, delete one first", MaxDocuments))
 	case errors.Is(err, ErrNotPDF):
 		platform.WriteProblem(w, http.StatusUnsupportedMediaType, "the file must be a PDF")
 	case errors.Is(err, ErrTooLarge), errors.As(err, &tooBig):

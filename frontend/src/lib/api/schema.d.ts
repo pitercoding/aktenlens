@@ -200,6 +200,9 @@ export interface paths {
          *     bytes). The same file (same content) cannot be uploaded twice in one
          *     tenant. The tenant and the uploader come from the session.
          *
+         *     A tenant keeps at most 50 documents (delete one to make room), and each
+         *     user may send 10 uploads per minute.
+         *
          *     The answer is `202 Accepted`: the file is stored and a background job
          *     was queued in the same step, so `status` starts as `uploaded`. Poll
          *     `getDocument` to follow it: it goes through `text_extracted` and
@@ -1190,20 +1193,15 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["CrossOriginBlocked"];
-            /** @description The same file (same content) was already uploaded in this tenant. */
+            /**
+             * @description The same file (same content) was already uploaded in this tenant, or
+             *     the tenant already keeps the most documents allowed.
+             */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "type": "about:blank",
-                     *       "title": "Conflict",
-                     *       "status": 409,
-                     *       "detail": "this file was already uploaded"
-                     *     }
-                     */
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
@@ -1261,6 +1259,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ValidationProblem"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
         };
     };

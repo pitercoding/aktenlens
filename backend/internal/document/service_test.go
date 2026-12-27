@@ -102,7 +102,7 @@ type world struct {
 	userID   uuid.UUID
 }
 
-func newWorld(t *testing.T) world {
+func newWorld(t *testing.T, opts ...document.Option) world {
 	t.Helper()
 	ctx := context.Background()
 
@@ -122,7 +122,7 @@ func newWorld(t *testing.T) world {
 	tempDir := t.TempDir()
 
 	return world{
-		svc:      document.NewService(pool, st, document.WithTempDir(tempDir)),
+		svc:      document.NewService(pool, st, append([]document.Option{document.WithTempDir(tempDir)}, opts...)...),
 		pool:     pool,
 		storage:  st,
 		tempDir:  tempDir,
