@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,18 +69,13 @@ type askResponse struct {
 }
 
 func (h *Handler) handleAsk(w http.ResponseWriter, r *http.Request) {
-	account, ok := auth.AccountFrom(r.Context())
+	account, ok := auth.Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth: fail closed.
-		platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
-
 		return
 	}
 
 	if allowed, retryAfter := h.limiter.Allow(account.UserID.String()); !allowed {
-		// Whole seconds, rounded up, never 0.
-		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter/time.Second)+1))
-		platform.WriteProblem(w, http.StatusTooManyRequests, "too many questions, try again in a moment")
+		platform.WriteTooManyRequests(w, retryAfter, "too many questions, try again in a moment")
 
 		return
 	}
@@ -137,6 +131,6 @@ func writeError(ctx context.Context, w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrNoAnswer):
 		platform.WriteProblem(w, http.StatusBadGateway, "the AI gave no usable answer, try again")
 	default:
-		platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+		platform.WriteInternalError(w)
 	}
 }

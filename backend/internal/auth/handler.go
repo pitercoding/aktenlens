@@ -165,12 +165,8 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 
 // me returns the account of the logged-in user.
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
-	account, ok := AccountFrom(r.Context())
+	account, ok := Caller(w, r)
 	if !ok {
-		// Cannot happen behind RequireAuth. If someone ever registers this
-		// route without it, failing closed beats a zero-value account.
-		writeUnauthorized(w)
-
 		return
 	}
 
@@ -202,5 +198,5 @@ func (h *Handler) setSessionCookie(w http.ResponseWriter, value string, expires 
 func writeInternalError(ctx context.Context, w http.ResponseWriter, action string, err error) {
 	slog.ErrorContext(ctx, "auth: request failed", "action", action, "error", err)
 
-	platform.WriteProblem(w, http.StatusInternalServerError, "an unexpected error occurred")
+	platform.WriteInternalError(w)
 }

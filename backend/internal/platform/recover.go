@@ -39,7 +39,7 @@ func Recover(logger *slog.Logger, next http.Handler) http.Handler {
 				panic(http.ErrAbortHandler)
 			}
 
-			WriteProblem(rec, http.StatusInternalServerError, "an unexpected error occurred")
+			WriteInternalError(rec)
 		}()
 
 		next.ServeHTTP(rec, r)

@@ -26,6 +26,17 @@ func AccountFrom(ctx context.Context) (Account, bool) {
 	return account, ok
 }
 
+// Caller is AccountFrom for a handler behind RequireAuth. Without an account
+// it answers 401 and returns false: it fails closed.
+func Caller(w http.ResponseWriter, r *http.Request) (Account, bool) {
+	account, ok := AccountFrom(r.Context())
+	if !ok {
+		platform.WriteUnauthorized(w)
+	}
+
+	return account, ok
+}
+
 // RequireAuth protects a handler: without a valid session cookie the request
 // is answered with 401 and the handler never runs. With one, the handler can
 // call AccountFrom(r.Context()) to know who is calling and for which tenant.
@@ -37,7 +48,7 @@ func RequireAuth(svc authenticator) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cookie, err := r.Cookie(SessionCookieName)
 			if err != nil {
-				writeUnauthorized(w)
+				platform.WriteUnauthorized(w)
 
 				return
 			}
@@ -47,7 +58,7 @@ func RequireAuth(svc authenticator) func(http.Handler) http.Handler {
 			switch {
 			case errors.Is(err, ErrUnauthenticated):
 				// Missing, unknown, expired and logged-out sessions all look the same.
-				writeUnauthorized(w)
+				platform.WriteUnauthorized(w)
 
 			case err != nil:
 				writeInternalError(r.Context(), w, "authenticate", err)
@@ -73,11 +84,8 @@ func RequireAuth(svc authenticator) func(http.Handler) http.Handler {
 func RequireRole(min tenant.Role) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			account, ok := AccountFrom(r.Context())
+			account, ok := Caller(w, r)
 			if !ok {
-				// Used without RequireAuth: fail closed.
-				writeUnauthorized(w)
-
 				return
 			}
 
@@ -90,8 +98,4 @@ func RequireRole(min tenant.Role) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
-}
-
-func writeUnauthorized(w http.ResponseWriter) {
-	platform.WriteProblem(w, http.StatusUnauthorized, "authentication required")
 }
