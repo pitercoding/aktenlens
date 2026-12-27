@@ -17,6 +17,7 @@ and tenants, 2 documents, 3 background processing, 4 AI analysis, 5 questions,
 | [0004](0004-ruleset-and-squash-merge.md) | Protect main with a ruleset and squash-merge pull requests |
 | [0005](0005-free-deploy-neon-render.md) | Deploy for free with Neon and Render |
 | [0006](0006-version-in-healthz.md) | Report the build version in /healthz and smoke-test every deploy |
+| [0038](0038-database-backups.md) | Back up the database by hand and test the restore |
 | [0003](0003-distroless-image.md) | Ship the API in a distroless, non-root image (superseded by 0019) |
 | [0019](0019-embedded-worker-and-debian-image.md) | Run the worker inside the API, in a Debian slim image |
 
