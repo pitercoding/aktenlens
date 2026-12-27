@@ -41,7 +41,7 @@ updates:
     commit-message:
       prefix: "ci(deps)"
 
-  # Base images in backend/Dockerfile (golang and distroless)
+  # Base images in backend/Dockerfile (golang and debian)
   - package-ecosystem: "docker"
     directory: "/backend"
     schedule:

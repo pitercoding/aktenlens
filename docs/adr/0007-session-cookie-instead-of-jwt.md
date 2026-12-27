@@ -39,6 +39,6 @@ must not hand out working sessions.
   a single join). That is acceptable at this scale.
 - A role change or a logout applies at once, because nothing is frozen in the
   token.
-- Expired sessions stay in the table. A cleanup query is not written yet; the
-  index on `expires_at` is already there for it.
+- Expired sessions are deleted at the next sign-in of anyone, using the index on
+  `expires_at`.
 - The `__Host-` prefix and sliding expiry are open options for later.
