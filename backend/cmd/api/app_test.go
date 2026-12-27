@@ -82,6 +82,21 @@ func TestNewHandlerFullFlow(t *testing.T) {
 		requireStatus(t, send(h, http.MethodGet, "/readyz", "", "", nil), http.StatusOK)
 	})
 
+	t.Run("every response has the security headers, also an error", func(t *testing.T) {
+		// A route that does not exist, and a request that the CSRF protection
+		// refuses: neither reaches a handler of ours.
+		for _, rec := range []*httptest.ResponseRecorder{
+			send(h, http.MethodGet, "/nothing-here", "", "", nil),
+			send(h, http.MethodPost, "/api/v1/auth/login", loginBody, "",
+				map[string]string{"Sec-Fetch-Site": "cross-site"}),
+		} {
+			if rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+				rec.Header().Get("Strict-Transport-Security") == "" {
+				t.Fatalf("security headers are missing on a %d: %v", rec.Code, rec.Header())
+			}
+		}
+	})
+
 	t.Run("every response has a request id, also a rejected one", func(t *testing.T) {
 		ok := send(h, http.MethodGet, "/healthz", "", "", nil)
 		// The CSRF protection refuses this one before it reaches any route.
