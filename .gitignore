@@ -79,12 +79,6 @@ deploy/*.pem
 backups/
 
 # ---------------------------------------------------------------
-# Project docs
-# Architecture decision records are private (see spec, section 7).
-# ---------------------------------------------------------------
-docs/adr/
-
-# ---------------------------------------------------------------
 # Generated files and logs
 # ---------------------------------------------------------------
 *.log
@@ -107,7 +101,7 @@ Thumbs.db
 desktop.ini
 
 # ---------------------------------------------------------------
-# Claude Code (personal settings stay local; CLAUDE.md is committed)
+# Claude Code (personal settings stay local)
 # ---------------------------------------------------------------
 .claude/settings.local.json
 .claude/projects/
