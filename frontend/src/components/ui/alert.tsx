@@ -14,7 +14,8 @@ export function Alert({ variant, children }: { variant: keyof typeof variants; c
   return (
     <div role={role} className={`flex items-start gap-2 rounded-lg border bg-cream p-3 text-sm ${color}`}>
       <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-      <div>{children}</div>
+      {/* A long file name or e-mail has no space to wrap at. */}
+      <div className="min-w-0 break-words">{children}</div>
     </div>
   );
 }
