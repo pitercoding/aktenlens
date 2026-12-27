@@ -1,5 +1,5 @@
 # Use bash on every OS, so the same Makefile works on Windows (Git Bash),
-# in GitHub Actions and on the Linux VPS.
+# in GitHub Actions and on Linux.
 SHELL := bash
 
 # Load variables from .env (the leading '-' ignores a missing file, e.g. in CI).

@@ -63,7 +63,8 @@ jobs:
       # Runs golangci-lint using backend/.golangci.yml
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
+          # Pinned, so a new release cannot break an unrelated pull request.
+          version: v2.16.0
           working-directory: backend
 
   vulncheck:
@@ -79,9 +80,10 @@ jobs:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
 
-      # "go run pkg@version" runs the tool without adding it to go.mod
+      # "go run pkg@version" runs the tool without adding it to go.mod.
+      # The list of vulnerabilities is read online, so a pinned tool still sees new ones.
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
   
   image:
     runs-on: ubuntu-latest
@@ -104,7 +106,8 @@ jobs:
 
       # Fail only on CRITICAL vulnerabilities that already have a fix.
       - name: Scan the image with Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
+        # Pinned to a commit: a tag can be moved to other code. Dependabot updates it.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: aktenlens-api:ci
           severity: CRITICAL

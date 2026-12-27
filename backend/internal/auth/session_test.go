@@ -309,3 +309,27 @@ func TestLogout(t *testing.T) {
 		}
 	})
 }
+
+func TestLoginDeletesExpiredSessions(t *testing.T) {
+	svc, clock, pool := newTestService(t)
+	register(t, svc, "alice@example.com")
+	register(t, svc, "bob@example.com")
+
+	login(t, svc, "alice@example.com")
+	clock.Advance(sessionTTL - time.Hour)
+	stillValid := login(t, svc, "bob@example.com")
+	clock.Advance(2 * time.Hour) // alice's session is over, bob's first one is not
+
+	login(t, svc, "alice@example.com")
+
+	var total int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM sessions`).Scan(&total); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if total != 2 {
+		t.Fatalf("expected the expired session to be gone and 2 to remain, got %d", total)
+	}
+	if _, err := svc.Authenticate(context.Background(), stillValid.Token); err != nil {
+		t.Fatalf("a session that is not expired must survive: %v", err)
+	}
+}

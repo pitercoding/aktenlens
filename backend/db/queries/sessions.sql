@@ -26,3 +26,8 @@ LIMIT 1;
 -- name: DeleteSession :exec
 DELETE FROM sessions
 WHERE token_hash = $1;
+-- Housekeeping: a session past its end can never be used again. It is not
+-- tenant data, so this covers every user.
+-- name: DeleteExpiredSessions :exec
+DELETE FROM sessions
+WHERE expires_at <= sqlc.arg(now);

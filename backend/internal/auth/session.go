@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -82,6 +83,12 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (Session, error) {
 	}
 	if !ok {
 		return Session{}, ErrInvalidCredentials
+	}
+
+	// Sign-in is the only place that adds sessions, so it also removes the dead
+	// ones. A failure here must not stop the person from signing in.
+	if err := s.q.DeleteExpiredSessions(ctx, s.now()); err != nil {
+		slog.WarnContext(ctx, "auth: could not delete expired sessions", "error", err)
 	}
 
 	token, tokenHash, err := NewSessionToken()
