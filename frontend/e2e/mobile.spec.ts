@@ -19,6 +19,13 @@ test("the documents page fits a phone", async ({ page }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow, "pixels the page scrolls sideways").toBe(0);
 
+  // The filters wait behind a button, and stay open after a choice.
+  await expect(page.getByLabel("Type")).toBeHidden();
+  await page.getByRole("button", { name: "Filters" }).click();
+  await page.getByLabel("Type").selectOption("invoice");
+  await expect(page.getByRole("button", { name: "Filters (1)" })).toBeVisible();
+  await expect(page.getByLabel("Type")).toBeVisible();
+
   // Safari on iPhone zooms the page when a field under 16px gets the focus.
   for (const label of ["Search by name", "Type", "Status", "Ends after", "Ends before"]) {
     await expect(page.getByLabel(label), label).toHaveCSS("font-size", "16px");

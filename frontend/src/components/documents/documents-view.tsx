@@ -29,7 +29,6 @@ export function pollInterval(pages: DocumentList[] | undefined): number | false 
 export function DocumentsView() {
   const router = useRouter();
   const filters = parseFilters(useSearchParams());
-  const address = toSearchParams(filters).toString();
   const { data: account } = useMe();
   const [toDelete, setToDelete] = useState<Document | null>(null);
 
@@ -54,7 +53,7 @@ export function DocumentsView() {
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-semibold">Documents</h1>
       <UploadPanel />
-      <DocumentFilters key={address} filters={filters} onChange={setFilters} />
+      <DocumentFilters filters={filters} onChange={setFilters} />
 
       {/* A failure while there is data keeps the data on screen. */}
       {list.error && (
