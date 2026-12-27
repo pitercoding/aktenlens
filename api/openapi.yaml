@@ -2,16 +2,19 @@ openapi: 3.1.0
 
 info:
   title: Aktenlens API
-  version: 0.1.0
-  summary: Accounts, sessions, tenants and documents with background text extraction.
+  version: 1.0.0
+  summary: Multi-tenant document intelligence - upload PDFs, extract their key data and ask questions about them.
   description: |
     Aktenlens is a multi-tenant document intelligence service. This contract
-    covers sign-up, sign-in, sessions, roles, the members of a tenant and
-    uploading, reading, listing, downloading, deleting and reprocessing
-    documents. After an upload, a background worker extracts the text of the
-    PDF; the `status` of the document shows how far it got (see
-    `DocumentStatus`). Reading the extracted text is not part of this contract
-    yet.
+    covers sign-up, sign-in, sessions, roles, the members of a tenant, the
+    documents (upload, list, read, download, delete and reprocess) and questions
+    about them.
+
+    After an upload, a background worker extracts the text of the PDF, lets an
+    AI read its key data and makes the text searchable; the `status` of the
+    document shows how far it got (see `DocumentStatus`). The extracted data is
+    part of `getDocument`. The full text is not returned by any endpoint; `ask`
+    quotes excerpts of it.
 
     ## Conventions
 
@@ -29,9 +32,23 @@ info:
       tenant parameter anywhere in this API.
     - **Cross-site writes are blocked.** `POST`, `PUT`, `PATCH` and `DELETE`
       requests started by another website answer `403`.
-    - **Rate limits.** Sign-up and sign-in are limited per client address and
-      per e-mail address. When a limit is hit the answer is `429` with a
-      `Retry-After` header (seconds). Every attempt counts, right or wrong.
+    - **Rate limits.** A request over a limit answers `429`.
+
+      | What | Limit |
+      | --- | --- |
+      | Sign-up | 5 per hour per client address, 3 per hour per e-mail |
+      | Sign-in | 20 per 15 minutes per client address, 5 per 15 minutes per e-mail |
+      | Add member | 20 per hour per user |
+      | Upload | 10 per minute per user |
+      | Ask | 10 per minute per user, and a daily number per tenant |
+
+      The answer has a `Retry-After` header (seconds), except for the daily
+      number of questions. Every attempt counts, right or wrong.
+    - **Size limits.** A tenant holds at most 50 members and 50 documents. A
+      file has at most 10 MiB.
+    - **Security headers.** Every answer has `X-Content-Type-Options: nosniff`,
+      `Strict-Transport-Security` and a `Content-Security-Policy` that loads
+      nothing.
   license:
     name: MIT
     identifier: MIT
@@ -54,8 +71,8 @@ tags:
   - name: Documents
     description: |
       PDF files of the caller's own tenant. These endpoints exist only when the
-      server has file storage configured; otherwise they answer `404`. Their
-      text is extracted in the background, a few seconds after the upload.
+      server has file storage configured; otherwise they answer `404`. They are
+      processed in the background, a few seconds after the upload.
   - name: Ask
     description: |
       Questions about the documents of the caller's own tenant, answered by the
@@ -942,7 +959,31 @@ paths:
         "422":
           $ref: "#/components/responses/ValidationFailed"
         "429":
-          $ref: "#/components/responses/TooManyRequests"
+          description: |
+            The user sent too many questions in a minute (with `Retry-After`), or
+            the tenant reached its daily number of questions (without it).
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                perMinute:
+                  summary: Too fast
+                  value:
+                    type: about:blank
+                    title: Too Many Requests
+                    status: 429
+                    detail: too many questions, try again in a moment
+                perDay:
+                  summary: Daily limit reached
+                  value:
+                    type: about:blank
+                    title: Too Many Requests
+                    status: 429
+                    detail: the daily limit of questions was reached
         "500":
           $ref: "#/components/responses/InternalError"
         "502":
