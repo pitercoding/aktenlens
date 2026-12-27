@@ -14,7 +14,7 @@ export async function register(page: Page, account: NewAccount) {
   await page.goto("/register");
   await page.getByLabel("Company name").fill(account.company);
   await page.getByLabel("E-mail").fill(account.email);
-  await page.getByLabel("Password").fill(account.password);
+  await page.getByLabel("Password", { exact: true }).fill(account.password);
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page).toHaveURL(/\/documents$/);
 }
@@ -22,7 +22,7 @@ export async function register(page: Page, account: NewAccount) {
 export async function signIn(page: Page, account: Pick<NewAccount, "email" | "password">) {
   await page.goto("/login");
   await page.getByLabel("E-mail").fill(account.email);
-  await page.getByLabel("Password").fill(account.password);
+  await page.getByLabel("Password", { exact: true }).fill(account.password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/documents$/);
 }
