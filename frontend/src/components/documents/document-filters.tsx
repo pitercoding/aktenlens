@@ -4,7 +4,8 @@ import { Search } from "lucide-react";
 import type { FormEvent } from "react";
 import { parseFilters, STATUSES, TYPES, type Filters } from "@/lib/documents/filters";
 
-const field = "rounded-lg border border-graphite/30 bg-white px-3 py-2 text-sm";
+// 16px on phones: Safari zooms the page when a smaller field gets the focus.
+const field = "rounded-lg border border-graphite/30 bg-white px-3 py-2 text-base md:text-sm";
 
 type Props = { filters: Filters; onChange: (filters: Filters) => void };
 

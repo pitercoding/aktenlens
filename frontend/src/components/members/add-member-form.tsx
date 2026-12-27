@@ -57,7 +57,7 @@ export function AddMemberForm({ role, onAdded, onCancel }: Props) {
       />
       <label className="flex flex-col gap-1 text-sm font-medium">
         Role
-        <select name="role" className="rounded-lg border border-graphite/30 bg-white px-3 py-2 font-normal">
+        <select name="role" className="rounded-lg border border-graphite/30 bg-white px-3 py-2 text-base font-normal">
           <option value="member">Member</option>
           {/* Only the owner creates admins; the API enforces it. */}
           {role === "owner" && <option value="admin">Admin</option>}
