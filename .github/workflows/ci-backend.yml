@@ -61,7 +61,7 @@ jobs:
           cache-dependency-path: backend/go.sum
 
       # Runs golangci-lint using backend/.golangci.yml
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           # Pinned, so a new release cannot break an unrelated pull request.
           version: v2.16.0
