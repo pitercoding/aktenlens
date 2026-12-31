@@ -15,7 +15,7 @@
     "gen:api:check": "openapi-typescript ../api/openapi.yaml -o src/lib/api/schema.d.ts --check"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.108.9",
+    "@tanstack/react-query": "^5.109.0",
     "lucide-react": "^1.96.0",
     "next": "16.5.3",
     "react": "19.3.1",
